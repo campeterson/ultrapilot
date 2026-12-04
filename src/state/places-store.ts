@@ -1,9 +1,10 @@
 import { create } from 'zustand'
-import { listPlaces, putPlaces, deletePlaces } from '../data/db'
+import { listPlaces, putPlaces, deletePlaces, listGroups, putGroup, deleteGroup } from '../data/db'
 import { downloadText, parsePlaceFile, placesToGeoJSON, placesToKml } from '../data/place-io'
 import { launchSitesFrom, newPlaceId, placeAnchor, zonesFrom } from '../data/logic/place-logic'
 import { DRAWN_SOURCE, MIN_ZONE_POINTS } from '../data/logic/zone-logic'
-import type { LaunchSite, Place, PlaceCategory, Zone, ZoneRating } from '../data/models'
+import type { HistoryMode, LaunchSite, Place, PlaceCategory, SiteGroup, Zone, ZoneRating } from '../data/models'
+import { newHistoryId, nextGroupColor } from '../data/logic/history/sites'
 import { useFlightPlanStore } from './flight-plan-store'
 import { trackEvent } from '../lib/analytics'
 
@@ -38,20 +39,38 @@ export interface PendingPlace {
 
 export type PlaceFormat = 'geojson' | 'kml'
 
+/** Wind History fields of a launch-site place. */
+export interface SiteGrouping {
+  groupId: string | null
+  ownWeatherPoint: boolean
+  modes: HistoryMode[]
+}
+
 interface PlacesStore extends Settings {
   places: Place[]
   /** Launch-category places as flight-plan launch sites. */
   launchSites: LaunchSite[]
   /** Rated areas as zones. */
   zones: Zone[]
+  /** Wind History groups (towns) that launch sites belong to. */
+  groups: SiteGroup[]
   loaded: boolean
   pending: PendingPlace | null
 
   load: () => Promise<void>
-  addPoint: (name: string, category: PlaceCategory, lat: number, lon: number, elevFt: number | null) => Promise<Place>
+  /** Re-read places and groups (after a History import or clear). */
+  refresh: () => Promise<void>
+  /** Create (no id) or update a group; returns it. */
+  saveGroup: (g: Omit<SiteGroup, 'id' | 'color'> & { id?: string; color?: string }) => Promise<SiteGroup>
+  /** Delete a group; its sites stay, ungrouped. */
+  removeGroup: (id: string) => Promise<void>
+  addPoint: (name: string, category: PlaceCategory, lat: number, lon: number, elevFt: number | null, grouping?: SiteGrouping) => Promise<Place>
   /** false if fewer than 3 corners. */
   addArea: (name: string, category: PlaceCategory, points: [number, number][]) => Promise<boolean>
-  update: (id: string, patch: { name?: string; category?: PlaceCategory; elevFt?: number | null; lat?: number; lon?: number }) => Promise<void>
+  update: (id: string, patch: {
+    name?: string; category?: PlaceCategory; elevFt?: number | null; lat?: number; lon?: number
+    groupId?: string | null; ownWeatherPoint?: boolean; modes?: HistoryMode[]
+  }) => Promise<void>
   remove: (id: string) => Promise<void>
   removeSource: (source: string) => Promise<void>
   importFile: (file: File) => Promise<string>
@@ -69,8 +88,8 @@ function forgetForPlan(id: string, deselect: boolean) {
 
 export const usePlacesStore = create<PlacesStore>((set, get) => {
   async function reload() {
-    const places = await listPlaces()
-    set({ places, launchSites: launchSitesFrom(places), zones: zonesFrom(places) })
+    const [places, groups] = await Promise.all([listPlaces(), listGroups()])
+    set({ places, groups, launchSites: launchSitesFrom(places), zones: zonesFrom(places) })
   }
 
   return {
@@ -78,6 +97,7 @@ export const usePlacesStore = create<PlacesStore>((set, get) => {
     places: [],
     launchSites: [],
     zones: [],
+    groups: [],
     loaded: false,
     pending: null,
 
@@ -87,9 +107,31 @@ export const usePlacesStore = create<PlacesStore>((set, get) => {
       set({ loaded: true })
     },
 
-    addPoint: async (name, category, lat, lon, elevFt) => {
+    refresh: async () => {
+      await reload()
+      set({ loaded: true })
+    },
+
+    saveGroup: async (g) => {
+      const prior = g.id ? get().groups.find(x => x.id === g.id) : undefined
+      const group: SiteGroup = {
+        id: g.id ?? newHistoryId('grp'), name: g.name, lat: g.lat, lon: g.lon,
+        color: g.color ?? prior?.color ?? nextGroupColor(get().groups),
+      }
+      await putGroup(group)
+      await reload()
+      return group
+    },
+
+    removeGroup: async (id) => {
+      await deleteGroup(id)
+      await reload()
+    },
+
+    addPoint: async (name, category, lat, lon, elevFt, grouping) => {
       const place: Place = { id: newPlaceId(), name, category, geometry: { type: 'Point', coordinates: [lon, lat] },
-        elevFt, note: null, source: ADDED_SOURCE, createdAt: new Date().toISOString() }
+        elevFt, note: null, source: ADDED_SOURCE, createdAt: new Date().toISOString(),
+        ...(category === 'launch' && grouping ? grouping : {}) }
       await putPlaces([place])
       await reload()
       set({ pending: null })
@@ -117,6 +159,9 @@ export const usePlacesStore = create<PlacesStore>((set, get) => {
       if (patch.name !== undefined) next.name = patch.name
       if (patch.category !== undefined) next.category = patch.category
       if (patch.elevFt !== undefined) next.elevFt = patch.elevFt
+      if (patch.groupId !== undefined) next.groupId = patch.groupId
+      if (patch.ownWeatherPoint !== undefined) next.ownWeatherPoint = patch.ownWeatherPoint
+      if (patch.modes !== undefined) next.modes = patch.modes
       if (patch.lat !== undefined && patch.lon !== undefined && p.geometry.type === 'Point') {
         next.geometry = { type: 'Point', coordinates: [patch.lon, patch.lat] }
       }

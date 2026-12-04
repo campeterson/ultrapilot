@@ -41,6 +41,8 @@ import { WindreaderPage } from '../pages/windreader/WindreaderPage'
 import { PlanPage } from '../pages/plan/PlanPage'
 import { PendingPlaceForm } from '../pages/places/PlaceForm'
 import { PlacesPage } from '../pages/places/PlacesPage'
+import { HistoryPage } from '../pages/history/HistoryPage'
+import { useHistoryRoute } from '../hooks/useHistoryRoute'
 import { LiveGroupPage } from '../pages/live/LiveGroupPage'
 import { useLiveGroupRuntime } from '../hooks/useLiveGroupRuntime'
 import { useTrafficRuntime } from '../hooks/useTrafficRuntime'
@@ -98,6 +100,13 @@ export function AppShell() {
     setPanelOpen(true)
   })
 
+  // Wind History: #/history/… opens the section; its screens update the hash
+  useHistoryRoute(section === 'history', () => {
+    setMoreOpen(false)
+    setSection('history')
+    setPanelOpen(true)
+  })
+
   // When a session ends: reset ephemeral flight state and open the sessions
   // view on the just-ended session (SessionsPage reads justEndedSessionId from
   // the store and auto-selects it).
@@ -142,6 +151,7 @@ export function AppShell() {
       case 'routes': return flightMode === 'powered' ? <RoutesPage /> : null
       case 'plan': return <PlanPage />
       case 'places': return <PlacesPage />
+      case 'history': return <HistoryPage />
       case 'live': return <LiveGroupPage />
       case 'instruments': return <InstrumentsPage />
       case 'sessions': return <SessionsPage />

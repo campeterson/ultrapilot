@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { theme } from '../../theme'
 import { useHasPanelTitleBar } from '../../shell/panel-title-context'
 import { usePlacesStore } from '../../../state/places-store'
@@ -12,13 +12,24 @@ import { DriftOptions } from './DriftOptions'
 import { PlanMiniMap } from './PlanMiniMap'
 import { SiteResultCard } from './SiteResultCard'
 import { buttonStyle, sectionStyle, sectionTitle } from './plan-styles'
+import { useHistoryStore } from '../../../state/history-store'
+import { todayLocal } from '../../../data/logic/history/time'
 
 /** What-if flight planning: pick sites and a time, compare winds and drift. */
 export function PlanPage() {
   const hasTitleBar = useHasPanelTitleBar()
   const loadSites = usePlacesStore(s => s.load)
-  const { fetching, error, fetchForecasts, model, forecasts } = useFlightPlanStore()
+  const { fetching, error, fetchForecasts, model, forecasts, date, hour } = useFlightPlanStore()
+  const saveForecast = useHistoryStore(s => s.saveForecast)
+  const [saving, setSaving] = useState(false)
+  const [saveMsg, setSaveMsg] = useState<string | null>(null)
+  async function handleSave() {
+    setSaving(true); setSaveMsg(null)
+    setSaveMsg(await saveForecast(view.sites.map(s => s.id), date, hour, model))
+    setSaving(false)
+  }
   const view = useFlightPlan()
+  const grouped = view.sites.some(s => s.groupId)
   const hasZones = usePlacesStore(s => s.zones.length > 0)
 
   useEffect(() => { loadSites() }, [loadSites])
@@ -62,6 +73,20 @@ export function PlanPage() {
       {fetchedAt && (
         <div style={{ color: theme.colors.dim, fontSize: theme.size.tiny, marginBottom: '8px' }}>
           {modelLabel(model)} · fetched {new Date(fetchedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
+        </div>
+      )}
+
+      {view.plans.length > 0 && date >= todayLocal() && (
+        <div style={{ ...sectionStyle, marginBottom: '12px' }}>
+          <button onClick={handleSave} disabled={saving || !grouped} style={{ ...buttonStyle(false, saving || !grouped), width: '100%' }}>
+            {saving ? 'Saving…' : 'Save forecast to Wind History'}
+          </button>
+          <div style={{ color: theme.colors.dim, fontSize: theme.size.tiny, marginTop: '6px', lineHeight: 1.4 }}>
+            {grouped
+              ? `Keeps this ${modelLabel(model)} forecast for every weather point in the chosen sites’ groups, so History can compare it with what happened.`
+              : 'Put the chosen launch sites in a group (Places) to save forecasts to Wind History.'}
+          </div>
+          {saveMsg && <div style={{ ...note, color: theme.colors.light, marginTop: '6px', marginBottom: 0 }}>{saveMsg}</div>}
         </div>
       )}
 

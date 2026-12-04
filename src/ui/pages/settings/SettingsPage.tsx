@@ -14,6 +14,7 @@ import { getTrackPoints, getEvents } from '../../../data/db'
 import { toGPX, toOADSSession, downloadString, sessionFilename } from '../../../data/export'
 import { formatImportStats } from '../../../data/import'
 import { theme } from '../../theme'
+import { HistoryDataControls } from '../history/HistoryDataControls'
 import { SatelliteSettings } from './SatelliteSettings'
 import { NavOrderSettings } from './NavOrderSettings'
 import { LayoutDiagnostics } from './LayoutDiagnostics'
@@ -624,6 +625,11 @@ export function SettingsPage() {
           {importStatus}
         </div>
       )}
+
+      <SectionHeader title="WIND HISTORY DATA" />
+      <div style={{ padding: '6px 16px 14px', borderBottom: `1px solid ${theme.colors.darkBorder}` }}>
+        <HistoryDataControls />
+      </div>
 
       <SectionHeader title="ABOUT" />
       <Row label="Version">
