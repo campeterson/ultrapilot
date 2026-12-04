@@ -10,8 +10,8 @@ import { metersToFeet } from './gps-logic'
 
 export const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast'
 
-const HEIGHT_LEVELS_M = [10, 80, 120, 180]
-const PRESSURE_LEVELS_HPA = [1000, 975, 950, 925, 900, 875, 850, 825, 800, 775, 750, 700, 650, 600]
+export const HEIGHT_LEVELS_M = [10, 80, 120, 180]
+export const PRESSURE_LEVELS_HPA = [1000, 975, 950, 925, 900, 875, 850, 825, 800, 775, 750, 700, 650, 600]
 
 // ─── Models ──────────────────────────────────────────────────────────────────
 
@@ -138,7 +138,7 @@ export function buildForecastUrl(sites: { lat: number; lon: number }[], model: s
 
 // ─── Parse ───────────────────────────────────────────────────────────────────
 
-interface OpenMeteoResult {
+export interface OpenMeteoResult {
   elevation?: number
   hourly?: Record<string, (number | null)[]>
   error?: boolean

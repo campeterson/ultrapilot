@@ -5,7 +5,7 @@ import type { FlightMode } from '../models'
 
 export type NavSection =
   | 'wind' | 'timeline' | 'checklists' | 'wx' | 'waypoints' | 'routes'
-  | 'plan' | 'places' | 'live' | 'instruments' | 'sessions' | 'tilesets' | 'settings'
+  | 'plan' | 'places' | 'history' | 'live' | 'instruments' | 'sessions' | 'tilesets' | 'settings'
 
 export interface NavSectionInfo {
   id: NavSection
@@ -27,6 +27,7 @@ export const NAV_SECTIONS: NavSectionInfo[] = [
   { id: 'routes',      label: 'Routes',   title: 'Routes',             icon: '✈', modes: ['powered'] },
   { id: 'plan',        label: 'Plan',     title: 'Flight Plan',        icon: '▲' },
   { id: 'places',      label: 'Places',   title: 'Places',             icon: '▦' },
+  { id: 'history',     label: 'History',  title: 'Wind History',       icon: '▤' },
   { id: 'live',        label: 'Live',     title: 'Live Group',         icon: '◉' },
   { id: 'instruments', label: 'Instr',    title: 'Instruments',        icon: '◈' },
   { id: 'sessions',    label: 'Sessions', title: 'Sessions',           icon: '◷' },

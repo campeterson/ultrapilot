@@ -27,6 +27,9 @@ export const theme = {
     zoneGood: '#2ecc71',
     zoneCaution: '#f1c40f',
     zoneNogo: '#e74c3c',
+    // Wind History verdicts, and saved-forecast tracks (dashed)
+    verdict: { green: '#27ae60', yellow: '#f1c40f', red: '#e74c3c', grey: 'rgba(255, 255, 255, 0.10)' },
+    forecastTrack: '#9e9e9e',
     // ADS-B traffic: white arrow, dark outline (distinct from coloured group members)
     traffic: '#ffffff',
     trafficOutline: '#111111',

@@ -310,6 +310,10 @@ export interface LaunchSite {
   /** Field elevation, ft MSL. null = use the forecast model's terrain height. */
   elevFt: number | null
   createdAt: string  // ISO
+  /** Wind History grouping (see Place). null = not in a group, not in History. */
+  groupId: string | null
+  ownWeatherPoint: boolean
+  modes: HistoryMode[]
 }
 
 /** One forecast level for one hour: wind at an MSL height. */
@@ -382,4 +386,108 @@ export interface Place {
   /** Where it came from: an imported file name, "Drawn on map", or "Added". */
   source: string
   createdAt: string  // ISO
+  // ── Launch sites only: Wind History grouping ──
+  /** Group (a town) this launch site belongs to. Missing/null = ungrouped,
+   *  which keeps the site out of Wind History. */
+  groupId?: string | null
+  /** Fetch weather at this site instead of the group's point (a site on a
+   *  different valley floor or bench). */
+  ownWeatherPoint?: boolean
+  /** History modes the site is scored in. Missing = both. */
+  modes?: HistoryMode[]
+}
+
+// ─── Wind History ────────────────────────────────────────────────────────────
+// Past mornings per launch site: was it flyable, and where would a balloon
+// have gone. Actuals (Open-Meteo Historical Forecast API) and saved forecasts
+// live in separate stores and are never mixed. Launch sites are places of
+// category 'launch' with a groupId.
+
+/** History scores a balloon flight (drift tracks + winds aloft) or a powered
+ *  parachute / ultralight (ground weather only). */
+export type HistoryMode = 'balloon' | 'ultralight'
+
+/** A place, usually a town, holding launch sites close to each other. */
+export interface SiteGroup {
+  id: string
+  name: string
+  /** Weather point. null = the average of the group's sites. */
+  lat: number | null
+  lon: number | null
+  color: string
+}
+
+export interface HistoryLimits {
+  id: HistoryMode
+  mode: HistoryMode
+  name: string
+  surfaceMaxKt: number
+  gustMaxKt: number
+  /** Wind at flight altitude. Balloon only. */
+  aloftMaxKt: number | null
+  capeMaxJkg: number
+  launchOffsetMin: number
+}
+
+export type WindowAnchor = 'sunrise' | 'sunset' | 'clock'
+
+export interface TimeWindow {
+  id: string
+  name: string
+  anchor: WindowAnchor
+  /** Minutes from the anchor; for 'clock', minutes after midnight. */
+  startOffsetMin: number
+  durationMin: number
+  modes: HistoryMode[]
+  enabled: boolean
+}
+
+/** One stored hour (see H in history/wind.ts for the order):
+ *  [sfcKt, sfcDir, gustKt, u500, v500, u1000, v1000, tempC, precipMm, capeJkg, wxCode]
+ *  u/v are knots the air moves toward east / north, rounded to integers.
+ *  null = the model didn't return it. */
+export type HourRow = (number | null)[]
+
+/** Hours keyed by local hour "00"…"23" — only hours inside enabled windows. */
+export type HourMap = Record<string, HourRow>
+
+export type ActualQuality = 'provisional' | 'final'
+
+export interface ActualRecord {
+  /** Group id, or a site id when the site has its own weather point. */
+  pointId: string
+  date: string          // YYYY-MM-DD, local
+  model: string         // Open-Meteo model id actually used
+  fetchedAt: string     // ISO
+  quality: ActualQuality
+  /** Model ground height at the point, m — the AGL reference. */
+  elevationM: number | null
+  hours: HourMap
+  notes?: string[]
+}
+
+export interface ForecastRecord {
+  id?: number           // auto-increment
+  pointId: string
+  date: string
+  windowId: string
+  model: string
+  api: string
+  savedAt: string       // ISO
+  /** Launch time minus savedAt, hours. */
+  leadHours: number
+  elevationM: number | null
+  hours: HourMap
+  notes?: string[]
+}
+
+export type MonthStatus = 'complete' | 'partial' | 'provisional'
+
+export interface MonthRecord {
+  pointId: string
+  month: string         // YYYY-MM
+  status: MonthStatus
+  fetchedAt: string
+  /** Window ids whose hours were fetched. */
+  hoursCovered: string[]
 }
