@@ -28,9 +28,10 @@ sites or drift tracks.
    - **Cruise alt**, **Duration** (30–120 min), and **Compare altitudes**. On:
      every altitude is drawn, colored by altitude. Off: only the cruise altitude,
      one track per site colored by site, so several sites compare cleanly.
-5. **Save forecast to Wind History** (plan date today or later): keeps this
-   forecast for every weather point in the chosen sites' groups — see
-   `11-WIND_HISTORY.md`.
+5. **Save forecast to Wind History** (plan date today or later): fetches and
+   keeps this model's forecast for each chosen site with Fetch history on — see
+   `11-WIND_HISTORY.md`. Wind History shares this screen's altitudes, cruise
+   altitude, duration and compare setting (`AltitudeControls`, `DriftOptions`).
 6. **Per-site card**: track length (along the path), crow line, bearing with a
    compass point, and cruise altitude, then wind and drift at every altitude.
 
@@ -97,10 +98,9 @@ Ratings only affect drift checks when the place is an **area** (a point has no i
   by hue; otherwise areas get the chosen default and points become points of interest.
   Places whose id is already here are skipped, so re-importing an export doesn't
   duplicate. Imported files are listed with a *Delete all* per file.
-- **Groups** (Wind History): a launch site's form has Group, own weather point and
-  Balloon / Ultralight; groups (towns) are created on the Places page. See
-  `11-WIND_HISTORY.md`. Groups aren't in the GeoJSON / KML export; Wind History's
-  JSON export carries them.
+- **Fetch history** (Wind History): a launch site's form has a Fetch history
+  switch and Balloon / Ultralight modes. See `11-WIND_HISTORY.md`. Not in the
+  GeoJSON / KML export; Wind History's JSON export carries it.
 - **Export** everything as **GeoJSON** (`category`, `elevFt`, `note`, `id` properties,
   plus simplestyle colors) or **KML** (one Style per type, ExtendedData for
   category / elevation / id). Both round-trip exactly.

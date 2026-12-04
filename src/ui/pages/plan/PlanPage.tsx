@@ -29,7 +29,7 @@ export function PlanPage() {
     setSaving(false)
   }
   const view = useFlightPlan()
-  const grouped = view.sites.some(s => s.groupId)
+  const tracked = view.sites.some(s => s.fetchHistory)
   const hasZones = usePlacesStore(s => s.zones.length > 0)
 
   useEffect(() => { loadSites() }, [loadSites])
@@ -78,13 +78,13 @@ export function PlanPage() {
 
       {view.plans.length > 0 && date >= todayLocal() && (
         <div style={{ ...sectionStyle, marginBottom: '12px' }}>
-          <button onClick={handleSave} disabled={saving || !grouped} style={{ ...buttonStyle(false, saving || !grouped), width: '100%' }}>
+          <button onClick={handleSave} disabled={saving || !tracked} style={{ ...buttonStyle(false, saving || !tracked), width: '100%' }}>
             {saving ? 'Saving…' : 'Save forecast to Wind History'}
           </button>
           <div style={{ color: theme.colors.dim, fontSize: theme.size.tiny, marginTop: '6px', lineHeight: 1.4 }}>
-            {grouped
-              ? `Keeps this ${modelLabel(model)} forecast for every weather point in the chosen sites’ groups, so History can compare it with what happened.`
-              : 'Put the chosen launch sites in a group (Places) to save forecasts to Wind History.'}
+            {tracked
+              ? `Fetches and keeps the ${modelLabel(model)} forecast for the chosen sites with Fetch history on (the whole wind column, for the morning window), so History can compare it with what happened.`
+              : 'Turn on Fetch history for a chosen launch site (Places) to save forecasts to Wind History.'}
           </div>
           {saveMsg && <div style={{ ...note, color: theme.colors.light, marginTop: '6px', marginBottom: 0 }}>{saveMsg}</div>}
         </div>

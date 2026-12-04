@@ -168,7 +168,7 @@ export function windowRange(w: TimeWindow, date: string, lat: number, lon: numbe
 
 /** Longest flight History projects. Hours are kept to cover it even when the
  *  launch offset pushes it past the window's end. */
-export const MAX_FLIGHT_MIN = 90
+export const MAX_FLIGHT_MIN = 120
 
 /** Local hours (0–23) to keep for a window on a date: every hour bracketing
  *  the window, and the longest flight launched in it. */

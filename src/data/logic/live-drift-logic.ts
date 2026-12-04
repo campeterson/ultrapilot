@@ -38,5 +38,5 @@ export function memberDrift(f: DriftForecast, fix: LiveFix, minutes: number): Dr
 
 /** The forecast parser expects a site; a fix stands in (ground from the model's terrain). */
 export function siteForFix(fix: LiveFix): LaunchSite {
-  return { id: 'live-drift', name: 'Live drift', lat: fix.lat, lon: fix.lon, elevFt: null, createdAt: '', groupId: null, ownWeatherPoint: false, modes: [] }
+  return { id: 'live-drift', name: 'Live drift', lat: fix.lat, lon: fix.lon, elevFt: null, createdAt: '', fetchHistory: false, modes: [] }
 }

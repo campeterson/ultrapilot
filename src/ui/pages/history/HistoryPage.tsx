@@ -2,7 +2,6 @@ import { useEffect } from 'react'
 import { theme } from '../../theme'
 import { useHasPanelTitleBar } from '../../shell/panel-title-context'
 import { useHistoryStore } from '../../../state/history-store'
-import { usePlacesStore } from '../../../state/places-store'
 import { useFlightModeStore } from '../../../state/flight-mode-store'
 import { useHistoryContext } from '../../hooks/useHistoryContext'
 import { HISTORY_MODES } from '../../../data/logic/history/sites'
@@ -18,15 +17,14 @@ import { HistorySettings } from './HistorySettings'
 export function HistoryPage() {
   const hasTitleBar = useHasPanelTitleBar()
   const flightMode = useFlightModeStore(s => s.mode)
-  const { init, loaded, route, setRoute, mode, setSetting, groupId, message, setMessage } = useHistoryStore()
-  const groups = usePlacesStore(s => s.groups)
+  const { init, loaded, route, setRoute, mode, setSetting, siteId, message, setMessage } = useHistoryStore()
   const ctx = useHistoryContext()
 
   useEffect(() => { init(flightMode === 'lta' ? 'balloon' : 'ultralight') }, [init, flightMode])
-  // A deleted group falls back to All
+  // A site that left History (or this mode) falls back to All
   useEffect(() => {
-    if (loaded && groupId !== 'all' && !groups.some(g => g.id === groupId)) setSetting('groupId', 'all')
-  }, [loaded, groupId, groups, setSetting])
+    if (loaded && siteId !== 'all' && !ctx.sites.some(s => s.id === siteId)) setSetting('siteId', 'all')
+  }, [loaded, siteId, ctx.sites, setSetting])
 
   const crumbs: { label: string; go?: () => void }[] = []
   if (route.level !== 'settings') {
@@ -52,11 +50,13 @@ export function HistoryPage() {
       {route.level !== 'settings' && (
         <div style={sectionStyle}>
           <Chips value={mode ?? 'balloon'} options={HISTORY_MODES.map(m => ({ value: m.id, label: m.label }))} onChange={v => setSetting('mode', v)} />
-          <select value={groupId} onChange={e => setSetting('groupId', e.target.value)} aria-label="Group"
-            style={{ ...inputStyle, marginTop: '8px' }}>
-            <option value="all">All groups</option>
-            {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
-          </select>
+          {ctx.sites.length > 1 && (
+            <select value={siteId} onChange={e => setSetting('siteId', e.target.value)} aria-label="Launch site"
+              style={{ ...inputStyle, marginTop: '8px' }}>
+              <option value="all">All sites ({ctx.sites.length})</option>
+              {ctx.sites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          )}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '8px', alignItems: 'center' }}>
             {crumbs.map((c, i) => (
               <span key={i} style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -83,10 +83,10 @@ export function HistoryPage() {
         <HistorySettings />
       ) : ctx.sites.length === 0 ? (
         <div style={sectionStyle}>
-          <div style={{ color: theme.colors.cream, fontSize: theme.size.body, marginBottom: '6px' }}>No launch sites in a group{groups.length ? ' for this mode' : ''} yet.</div>
+          <div style={{ color: theme.colors.cream, fontSize: theme.size.body, marginBottom: '6px' }}>No launch sites with Fetch history on{ctx.launchSites.some(s => s.fetchHistory) ? ' for this mode' : ''} yet.</div>
           <div style={note}>
-            On the <b>Places</b> page, make groups (a town, e.g. “Logan”) and put each launch site in one. History then
-            scores every site in a group, from the group’s weather point. Nothing is fetched until you tap Backfill on a month.
+            On the <b>Places</b> page, edit a launch site and turn on <b>Fetch history</b>. History then scores each such site from
+            its own weather and drifts it like the Flight Plan. Nothing is fetched until you tap Backfill on a month.
           </div>
         </div>
       ) : route.level === 'year' ? (

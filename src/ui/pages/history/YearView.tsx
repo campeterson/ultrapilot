@@ -4,14 +4,14 @@ import { useHistoryStore } from '../../../state/history-store'
 import { useHistoryContext } from '../../hooks/useHistoryContext'
 import { cellResult, countVerdicts, effectivePick, monthHasData } from '../../../data/logic/history/view'
 import { formatMonth, monthDates, todayLocal, weekday } from '../../../data/logic/history/time'
-import type { Verdict } from '../../../data/logic/history/verdict'
+import { cruiseLabel, type Verdict } from '../../../data/logic/history/verdict'
 import { sectionStyle } from '../plan/plan-styles'
 import { Stepper, VerdictDot, note, verdictColor } from './history-ui'
 import { WindowPicker } from './WindowPicker'
 
-/** Twelve month grids; each day is the best site in the group. */
+/** Twelve month grids; each day is the best of the picked sites. */
 export function YearView({ year }: { year: number }) {
-  const { setRoute, groupId, windowPick } = useHistoryStore()
+  const { setRoute, siteId, windowPick } = useHistoryStore()
   const ctx = useHistoryContext()
   const today = todayLocal()
   const pick = effectivePick(ctx, windowPick)
@@ -19,9 +19,9 @@ export function YearView({ year }: { year: number }) {
   const months = useMemo(() => Array.from({ length: 12 }, (_, i) => {
     const month = `${year}-${String(i + 1).padStart(2, '0')}`
     const dates = monthDates(month)
-    const days = dates.map(d => ({ date: d, v: (d < today ? cellResult(ctx, groupId, d, pick).verdict : 'grey') as Verdict }))
-    return { month, days, counts: countVerdicts(days.map(d => d.v)), hasData: monthHasData(ctx, ctx.launchSites, groupId, dates.filter(d => d < today)) }
-  }), [ctx, year, groupId, pick, today])
+    const days = dates.map(d => ({ date: d, v: (d < today ? cellResult(ctx, siteId, d, pick).verdict : 'grey') as Verdict }))
+    return { month, days, counts: countVerdicts(days.map(d => d.v)), hasData: monthHasData(ctx, siteId, dates.filter(d => d < today)) }
+  }), [ctx, year, siteId, pick, today])
 
   return (
     <div>
@@ -56,8 +56,8 @@ export function YearView({ year }: { year: number }) {
         ))}
       </div>
       <div style={{ ...note, marginTop: '8px' }}>
-        Each day shows the best site in the group: a 60 min flight from the window’s launch time at the better of 500 / 1,000 ft
-        {' '}(ground weather only in Ultralight). Colours come from stored actuals only — saved forecasts never change them. Tap a month to backfill it.
+        Each day shows the best site: a 60 min flight from the window’s launch time, with the wind checked at the Flight Plan’s
+        {' '}cruise altitude ({cruiseLabel(ctx.cruise)}; ground weather only in Ultralight). Colours come from stored actuals only — saved forecasts never change them. Tap a month to backfill it.
       </div>
     </div>
   )

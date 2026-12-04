@@ -1,50 +1,44 @@
 import { create } from 'zustand'
 import {
-  addForecasts, deleteForecast as dbDeleteForecast, deleteWindow as dbDeleteWindow, listGroups, listPlaces,
+  addForecasts, deleteForecast as dbDeleteForecast, deleteWindow as dbDeleteWindow, listPlaces,
   loadHistoryRecords, putActuals, putLimits, putMonths, putWindow, replaceHistoryData, type HistoryDump,
 } from '../data/db'
-import type { ActualRecord, ForecastRecord, HistoryLimits, HistoryMode, MonthRecord, TimeWindow } from '../data/models'
-import {
-  ARCHIVE_API, FORECAST_API, PRIMARY_MODEL, fetchPointDays,
-} from '../data/logic/history/open-meteo'
-import {
-  DEFAULT_LIMITS, MORNING_WINDOW, limitsFor, maxLaunchOffset, newHistoryId, weatherPoints, type WeatherPoint,
-} from '../data/logic/history/sites'
+import type { ActualRecord, ForecastRecord, HistoryLimits, HistoryMode, LaunchSite, MonthRecord, TimeWindow } from '../data/models'
+import { ARCHIVE_API, FORECAST_API, PRIMARY_MODEL, chunks, fetchSitesDays } from '../data/logic/history/open-meteo'
+import { DEFAULT_LIMITS, MORNING_WINDOW, historySites, limitsFor, maxLaunchOffset, newHistoryId } from '../data/logic/history/sites'
 import {
   actualKey, indexActuals, keepHoursFn, mergeActual, monthNeeds, monthRecord, monthStatus, pastDates, pruneHours,
   type ActualsIndex,
 } from '../data/logic/history/backfill'
 import { formatMonth, localToMs, monthOf, todayLocal, windowHours, windowRange } from '../data/logic/history/time'
 import { buildHistoryFile, historyFileSummary, parseHistoryFile } from '../data/logic/history/io'
-import type { HistoryAltitude } from '../data/logic/history/wind'
 import { downloadText } from '../data/place-io'
 import { usePlacesStore } from './places-store'
 import { trackEvent } from '../lib/analytics'
+import type { HistoryRoute } from '../data/logic/history/route'
+
+export type { HistoryRoute }
 
 const SETTINGS_KEY = 'ultrapilot_historySettings'
 
-import type { HistoryRoute } from '../data/logic/history/route'
-export type { HistoryRoute }
-
 interface Settings {
   mode: HistoryMode | null   // null until first visit: seeded from the flight mode
-  /** 'all' or a group id. */
-  groupId: string
+  /** 'all' or a launch-site id. */
+  siteId: string
   /** 'any' or a window id (Year / Month colouring). */
   windowPick: string
-  dayAltitude: HistoryAltitude
-  dayDuration: 60 | 90
   persistRequested: boolean
 }
 
-const DEFAULT_SETTINGS: Settings = {
-  mode: null, groupId: 'all', windowPick: 'morning', dayAltitude: 1000, dayDuration: 60, persistRequested: false,
-}
+const DEFAULT_SETTINGS: Settings = { mode: null, siteId: 'all', windowPick: 'morning', persistRequested: false }
 
 function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)
-    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) }
+    if (raw) {
+      const { mode, siteId, windowPick, persistRequested } = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } as Settings
+      return { mode, siteId, windowPick, persistRequested }
+    }
   } catch {}
   return { ...DEFAULT_SETTINGS }
 }
@@ -74,7 +68,7 @@ interface HistoryStore extends Settings {
   setRoute: (r: HistoryRoute) => void
   setMessage: (m: string | null) => void
 
-  /** Fetch a month for the points in the selected group (or all). Started by a tap. */
+  /** Fetch a month for the picked site (or all). Started by a tap. */
   backfill: (month: string, kind: BackfillKind, windowId?: string) => Promise<void>
   cancelBackfill: () => void
 
@@ -83,7 +77,7 @@ interface HistoryStore extends Settings {
   /** Delete a window; with removeHours, drop stored hours no other window needs. */
   removeWindow: (id: string, removeHours: boolean) => Promise<void>
 
-  /** Save the flight plan's forecast for the chosen sites' groups. Started by a tap. */
+  /** Save a forecast for the chosen sites that have Fetch history on. Started by a tap. */
   saveForecast: (siteIds: string[], date: string, hour: number, model: string) => Promise<string>
   removeForecast: (id: number) => Promise<void>
 
@@ -96,10 +90,11 @@ interface HistoryStore extends Settings {
 
 let abort: AbortController | null = null
 
-function points(groupId: string): WeatherPoint[] {
-  const { groups, launchSites } = usePlacesStore.getState()
-  return weatherPoints(groups, launchSites).filter(p => groupId === 'all' || p.groupId === groupId)
+function pickedSites(siteId: string): LaunchSite[] {
+  return historySites(usePlacesStore.getState().launchSites).filter(s => siteId === 'all' || s.id === siteId)
 }
+
+const names = (sites: LaunchSite[]) => (sites.length <= 3 ? sites.map(s => s.name).join(', ') : `${sites[0].name} + ${sites.length - 1} more`)
 
 export const useHistoryStore = create<HistoryStore>((set, get) => {
   async function reloadRecords() {
@@ -114,10 +109,7 @@ export const useHistoryStore = create<HistoryStore>((set, get) => {
 
   function persistSettings() {
     const s = get()
-    const out: Settings = {
-      mode: s.mode, groupId: s.groupId, windowPick: s.windowPick, dayAltitude: s.dayAltitude,
-      dayDuration: s.dayDuration, persistRequested: s.persistRequested,
-    }
+    const out: Settings = { mode: s.mode, siteId: s.siteId, windowPick: s.windowPick, persistRequested: s.persistRequested }
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(out)) } catch {}
   }
 
@@ -156,11 +148,10 @@ export const useHistoryStore = create<HistoryStore>((set, get) => {
       if (get().job) return
       const today = todayLocal()
       const { windows, limits } = get()
-      const pts = points(get().groupId)
-      const needs = monthNeeds(pts, month, get().actuals, windows, limits, today)
+      const needs = monthNeeds(pickedSites(get().siteId), month, get().actuals, windows, limits, today)
       const targets = kind === 'missing' ? needs.missing
         : kind === 'refresh' ? needs.provisional
-        : needs.windowGaps.find(g => g.window.id === windowId)?.points ?? []
+        : needs.windowGaps.find(g => g.window.id === windowId)?.sites ?? []
       const dates = pastDates(month, today)
       if (!targets.length || !dates.length) return
 
@@ -169,43 +160,46 @@ export const useHistoryStore = create<HistoryStore>((set, get) => {
       const failures: string[] = []
       let saved = 0
       let cancelled = false
+      let done = 0
       trackEvent(`history_backfill_${kind}`)
 
-      for (let i = 0; i < targets.length; i++) {
-        const p = targets[i]
-        set({ job: { month, kind, progress: `${p.name} ${i + 1} of ${targets.length}…` } })
-        // Refresh fetches just the provisional days
+      for (const batch of chunks(targets)) {
+        set({ job: { month, kind, progress: `${names(batch)} — ${done + 1}–${done + batch.length} of ${targets.length} sites…` } })
+        // Refresh fetches just the span of provisional days
         let start = dates[0], end = dates[dates.length - 1]
         if (kind === 'refresh') {
-          const prov = dates.filter(d => get().actuals.get(actualKey(p.id, d))?.quality === 'provisional')
-          if (!prov.length) continue
-          start = prov[0]; end = prov[prov.length - 1]
+          const prov = dates.filter(d => batch.some(s => get().actuals.get(actualKey(s.id, d))?.quality === 'provisional'))
+          if (prov.length) { start = prov[0]; end = prov[prov.length - 1] }
         }
         let failed = false
         try {
-          const days = await fetchPointDays({
-            api: ARCHIVE_API, lat: p.lat, lon: p.lon, start, end, model: PRIMARY_MODEL,
-            keepHours: keepHoursFn(p, windows, limits), signal,
+          const fetched = await fetchSitesDays({
+            api: ARCHIVE_API, sites: batch, start, end, model: PRIMARY_MODEL,
+            keepHours: s => keepHoursFn(s, windows, limits), signal,
           })
           const fetchedAt = new Date().toISOString()
           const actuals = new Map(get().actuals)
           const changed: ActualRecord[] = []
-          for (const day of days.values()) {
-            const rec = mergeActual(p.id, actuals.get(actualKey(p.id, day.date)), day, fetchedAt, today)
-            if (rec) { changed.push(rec); actuals.set(actualKey(p.id, rec.date), rec) }
+          for (const site of batch) {
+            for (const day of fetched.get(site.id)?.values() ?? []) {
+              const rec = mergeActual(site.id, actuals.get(actualKey(site.id, day.date)), day, fetchedAt, today)
+              if (rec) { changed.push(rec); actuals.set(actualKey(site.id, rec.date), rec) }
+            }
           }
           await putActuals(changed)
           saved += changed.length
           set({ actuals })
         } catch (e) {
           if (signal.aborted) cancelled = true
-          else { failed = true; failures.push(`${p.name}: ${(e as Error).message}`) }
+          else { failed = true; failures.push(`${names(batch)}: ${(e as Error).message}`) }
         }
         // Keep what was stored; an interrupted month is marked incomplete
-        const prior = get().months.find(m => m.pointId === p.id && m.month === month)
-        const rec = monthRecord(p.id, month, monthStatus(p.id, month, get().actuals, today, failed || cancelled), windows, prior)
-        await putMonths([rec])
-        set({ months: [...get().months.filter(m => !(m.pointId === p.id && m.month === month)), rec] })
+        const recs = batch.map(s => monthRecord(s.id, month, monthStatus(s.id, month, get().actuals, today, failed || cancelled), windows,
+          get().months.find(m => m.siteId === s.id && m.month === month)))
+        await putMonths(recs)
+        const ids = new Set(batch.map(s => s.id))
+        set({ months: [...get().months.filter(m => !(ids.has(m.siteId) && m.month === month)), ...recs] })
+        done += batch.length
         if (cancelled) break
       }
 
@@ -213,9 +207,9 @@ export const useHistoryStore = create<HistoryStore>((set, get) => {
       const offline = typeof navigator !== 'undefined' && !navigator.onLine
       set({
         job: null,
-        message: cancelled ? `Cancelled — ${saved} day${saved === 1 ? '' : 's'} kept.`
-          : failures.length ? `${offline ? 'Offline. ' : ''}Some points failed (month marked incomplete): ${failures.join('; ')}`
-          : `${formatMonth(month)}: ${saved} day${saved === 1 ? '' : 's'} stored.`,
+        message: cancelled ? `Cancelled — ${saved} site-day${saved === 1 ? '' : 's'} kept.`
+          : failures.length ? `${offline ? 'Offline. ' : ''}Some sites failed (month marked incomplete): ${failures.join('; ')}`
+          : `${formatMonth(month)}: ${saved} site-day${saved === 1 ? '' : 's'} stored.`,
       })
     },
 
@@ -238,14 +232,14 @@ export const useHistoryStore = create<HistoryStore>((set, get) => {
       const remaining = get().windows.filter(w => w.id !== id)
       set({ windows: remaining })
       if (!removeHours) return
-      const byId = new Map(points('all').map(p => [p.id, p]))
+      const byId = new Map(usePlacesStore.getState().launchSites.map(s => [s.id, s]))
       const actuals = new Map(get().actuals)
       const changed: ActualRecord[] = []
       for (const rec of actuals.values()) {
-        const p = byId.get(rec.pointId)
-        if (!p) continue
-        const next = pruneHours(rec, remaining, p, get().limits)
-        if (next) { changed.push(next); actuals.set(actualKey(rec.pointId, rec.date), next) }
+        const site = byId.get(rec.siteId)
+        if (!site) continue
+        const next = pruneHours(rec, remaining, site, get().limits)
+        if (next) { changed.push(next); actuals.set(actualKey(rec.siteId, rec.date), next) }
       }
       await putActuals(changed)
       set({ actuals })
@@ -255,39 +249,39 @@ export const useHistoryStore = create<HistoryStore>((set, get) => {
       const today = todayLocal()
       if (date < today) return 'Forecasts can be saved for today or later only.'
       if (!get().loaded) await reloadRecords()
-      const { groups, launchSites } = usePlacesStore.getState()
-      const groupIds = new Set(launchSites.filter(s => siteIds.includes(s.id) && s.groupId).map(s => s.groupId!))
-      if (!groupIds.size) return 'None of the chosen sites is in a group — assign one on the Places page.'
-      const pts = weatherPoints(groups, launchSites).filter(p => groupIds.has(p.groupId))
+      const sites = historySites(usePlacesStore.getState().launchSites).filter(s => siteIds.includes(s.id))
+      if (!sites.length) return 'None of the chosen sites has Fetch history on — turn it on in the site’s place form.'
       const { windows, limits, mode } = get()
       const lim = limitsFor(limits, mode ?? 'balloon')
       // The window you're planning in: the first enabled one holding the plan hour
       const enabled = windows.filter(w => w.enabled)
-      const holds = (w: TimeWindow, p: WeatherPoint) => {
-        const r = windowRange(w, date, p.lat, p.lon)
+      const windowFor = (s: LaunchSite) => enabled.find(w => {
+        const r = windowRange(w, date, s.lat, s.lon)
         return hour * 60 >= Math.floor(r.start / 60) * 60 && hour * 60 <= r.end
-      }
+      }) ?? enabled.find(w => w.id === MORNING_WINDOW.id) ?? MORNING_WINDOW
       const savedAt = new Date().toISOString()
       const records: ForecastRecord[] = []
       const failures: string[] = []
-      for (const p of pts) {
-        const w = enabled.find(x => holds(x, p)) ?? enabled.find(x => x.id === MORNING_WINDOW.id) ?? MORNING_WINDOW
+      for (const batch of chunks(sites)) {
         try {
-          const days = await fetchPointDays({
-            api: FORECAST_API, lat: p.lat, lon: p.lon, start: date, end: date, model,
-            keepHours: () => windowHours(w, date, p.lat, p.lon, maxLaunchOffset(limits)),
-            signal: AbortSignal.timeout(20_000),
+          const fetched = await fetchSitesDays({
+            api: FORECAST_API, sites: batch, start: date, end: date, model,
+            keepHours: s => () => windowHours(windowFor(s), date, s.lat, s.lon, maxLaunchOffset(limits)),
+            signal: AbortSignal.timeout(30_000),
           })
-          const day = days.get(date)
-          if (!day || !Object.keys(day.hours).length) { failures.push(`${p.name}: no data`); continue }
-          const launchMs = localToMs(date, windowRange(w, date, p.lat, p.lon).start + lim.launchOffsetMin)
-          records.push({
-            pointId: p.id, date, windowId: w.id, model: day.model, api: FORECAST_API, savedAt,
-            leadHours: Math.round(((launchMs - Date.parse(savedAt)) / 3_600_000) * 10) / 10,
-            elevationM: day.elevationM, hours: day.hours, ...(day.notes.length ? { notes: day.notes } : {}),
-          })
+          for (const s of batch) {
+            const day = fetched.get(s.id)?.get(date)
+            if (!day || !Object.keys(day.hours).length) { failures.push(`${s.name}: no data`); continue }
+            const w = windowFor(s)
+            const launchMs = localToMs(date, windowRange(w, date, s.lat, s.lon).start + lim.launchOffsetMin)
+            records.push({
+              siteId: s.id, date, windowId: w.id, model: day.model, api: FORECAST_API, savedAt,
+              leadHours: Math.round(((launchMs - Date.parse(savedAt)) / 3_600_000) * 10) / 10,
+              groundFt: day.groundFt, elevationM: day.elevationM, hours: day.hours, ...(day.notes.length ? { notes: day.notes } : {}),
+            })
+          }
         } catch (e) {
-          failures.push(`${p.name}: ${(e as Error).message}`)
+          failures.push(`${names(batch)}: ${(e as Error).message}`)
         }
       }
       if (records.length) {
@@ -295,7 +289,10 @@ export const useHistoryStore = create<HistoryStore>((set, get) => {
         set({ forecasts: [...get().forecasts, ...added] })
         trackEvent('history_forecast_saved')
       }
-      const msg = records.length ? `Saved ${records.length} forecast${records.length === 1 ? '' : 's'} for ${date}.` : 'Nothing saved.'
+      const skipped = siteIds.length - sites.length
+      const msg = records.length
+        ? `Saved the forecast for ${records.length} site${records.length === 1 ? '' : 's'} on ${date}.${skipped ? ` ${skipped} without Fetch history skipped.` : ''}`
+        : 'Nothing saved.'
       return failures.length ? `${msg} ${failures.join('; ')}` : msg
     },
 
@@ -305,9 +302,9 @@ export const useHistoryStore = create<HistoryStore>((set, get) => {
     },
 
     exportData: async () => {
-      const [groups, places, records] = await Promise.all([listGroups(), listPlaces(), loadHistoryRecords()])
-      const sites = places.filter(p => p.category === 'launch' && p.groupId)
-      const file = buildHistoryFile({ groups, sites, ...records })
+      const [places, records] = await Promise.all([listPlaces(), loadHistoryRecords()])
+      const sites = places.filter(p => p.category === 'launch' && p.fetchHistory)
+      const file = buildHistoryFile({ sites, ...records })
       downloadText(JSON.stringify(file), `ultrapilot_wind_history_${todayLocal()}.json`, 'application/json')
       trackEvent('history_export')
     },
@@ -318,7 +315,7 @@ export const useHistoryStore = create<HistoryStore>((set, get) => {
     },
 
     applyImport: async (dump) => {
-      await replaceHistoryData(dump)
+      await replaceHistoryData(dump, true)
       await usePlacesStore.getState().refresh()
       await reloadRecords()
       set({ message: `Imported ${historyFileSummary(dump)}.` })
@@ -326,10 +323,9 @@ export const useHistoryStore = create<HistoryStore>((set, get) => {
     },
 
     clearAll: async () => {
-      await replaceHistoryData({ groups: [], sites: [], limits: [], windows: [], actuals: [], forecasts: [], months: [] })
-      await usePlacesStore.getState().refresh()
+      await replaceHistoryData({ sites: [], limits: [], windows: [], actuals: [], forecasts: [], months: [] }, false)
       await reloadRecords()
-      set({ message: 'Wind History data deleted. Launch sites are kept, ungrouped.' })
+      set({ message: 'Wind History data deleted. Sites keep Fetch history on — backfill to start again.' })
     },
   }
 })

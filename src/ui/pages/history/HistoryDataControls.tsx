@@ -5,7 +5,7 @@ import type { HistoryDump } from '../../../data/db'
 import { buttonStyle } from '../plan/plan-styles'
 import { note } from './history-ui'
 
-/** Export / Import / Delete all for Wind History (groups, sites' grouping,
+/** Export / Import / Delete all for Wind History (Fetch-history sites,
  *  limits, windows, actuals, forecasts, months). */
 export function HistoryDataControls() {
   const { exportData, readImport, applyImport, clearAll, message } = useHistoryStore()
@@ -31,7 +31,7 @@ export function HistoryDataControls() {
       </div>
       {pending && (
         <div style={{ marginTop: '8px', fontSize: theme.size.small }}>
-          Replace all Wind History data with {pending.summary}? Launch sites in the file are added to Places (or regrouped if already here).
+          Replace all Wind History data with {pending.summary}? Launch sites in the file are added to Places (or get Fetch history on if already here); other sites get it turned off.
           <div style={row}>
             <button onClick={() => setPending(null)} style={{ ...buttonStyle(), flex: 1 }}>Cancel</button>
             <button onClick={async () => { await applyImport(pending.dump); setPending(null); setStatus('Imported.') }} style={{ ...buttonStyle(true), flex: 1 }}>Replace</button>
@@ -40,7 +40,7 @@ export function HistoryDataControls() {
       )}
       {confirmClear ? (
         <div style={{ marginTop: '8px', fontSize: theme.size.small }}>
-          Delete every group, limit, window, actual and saved forecast? Launch sites stay in Places, ungrouped.
+          Delete every limit, window, actual and saved forecast? Launch sites keep Fetch history on.
           <div style={row}>
             <button onClick={() => setConfirmClear(false)} style={{ ...buttonStyle(), flex: 1 }}>Cancel</button>
             <button onClick={async () => { await clearAll(); setConfirmClear(false); setStatus('Deleted.') }} style={{ ...buttonStyle(), flex: 1, color: theme.colors.red }}>Delete all</button>

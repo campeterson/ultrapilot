@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { theme } from '../../theme'
 import { useHistoryStore } from '../../../state/history-store'
 import { usePlacesStore } from '../../../state/places-store'
-import { HISTORY_MODES, MORNING_WINDOW, weatherPoints } from '../../../data/logic/history/sites'
+import { HISTORY_MODES, MORNING_WINDOW, historySites } from '../../../data/logic/history/sites'
 import type { HistoryLimits, HistoryMode, TimeWindow, WindowAnchor } from '../../../data/models'
 import { buttonStyle, chipStyle, inputStyle, labelStyle, sectionStyle, sectionTitle } from '../plan/plan-styles'
 import { note } from './history-ui'
@@ -33,7 +33,7 @@ function LimitsCard({ l }: { l: HistoryLimits }) {
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
         <NumberField label="Surface wind" suffix="kt" value={l.surfaceMaxKt} onCommit={n => set({ surfaceMaxKt: n })} />
         <NumberField label="Gust" suffix="kt" value={l.gustMaxKt} onCommit={n => set({ gustMaxKt: n })} />
-        {l.mode === 'balloon' && <NumberField label="Wind at flight altitude" suffix="kt" value={l.aloftMaxKt ?? 15} onCommit={n => set({ aloftMaxKt: n })} />}
+        {l.mode === 'balloon' && <NumberField label="Wind at cruise altitude" suffix="kt" value={l.aloftMaxKt ?? 15} onCommit={n => set({ aloftMaxKt: n })} />}
         <NumberField label="CAPE" suffix="J/kg" value={l.capeMaxJkg} onCommit={n => set({ capeMaxJkg: n })} />
         <NumberField label="Launch after window start" suffix="min" value={l.launchOffsetMin} onCommit={n => set({ launchOffsetMin: n })} />
       </div>
@@ -94,8 +94,8 @@ function WindowCard({ w }: { w: TimeWindow }) {
 /** Limits per mode, time windows, groups summary, and data export / import. */
 export function HistorySettings() {
   const { limits, windows, saveWindow } = useHistoryStore()
-  const { groups, launchSites } = usePlacesStore()
-  const pts = weatherPoints(groups, launchSites)
+  const launchSites = usePlacesStore(s => s.launchSites)
+  const sites = historySites(launchSites)
   const sorted = [...windows].sort((a, b) => (a.id === MORNING_WINDOW.id ? -1 : b.id === MORNING_WINDOW.id ? 1 : a.name.localeCompare(b.name)))
 
   return (
@@ -119,19 +119,16 @@ export function HistorySettings() {
       </div>
 
       <div style={sectionStyle}>
-        <div style={sectionTitle}>Groups &amp; weather points</div>
-        {groups.length === 0 && <div style={note}>No groups yet — create them on the Places page.</div>}
-        {groups.map(g => {
-          const sites = launchSites.filter(s => s.groupId === g.id)
-          return (
-            <div key={g.id} style={{ fontSize: theme.size.small, padding: '4px 0', display: 'flex', gap: '6px', alignItems: 'baseline' }}>
-              <span style={{ width: 8, height: 8, borderRadius: '50%', background: g.color, flexShrink: 0 }} />
-              <span><b style={{ color: theme.colors.cream }}>{g.name}</b> · {sites.length ? sites.map(s => s.name + (s.ownWeatherPoint ? ' (own point)' : '')).join(', ') : 'no sites'}</span>
-            </div>
-          )
-        })}
+        <div style={sectionTitle}>Sites · {sites.length}</div>
+        {sites.length === 0 && <div style={note}>No launch site has Fetch history on yet.</div>}
+        {sites.map(s => (
+          <div key={s.id} style={{ fontSize: theme.size.small, padding: '4px 0' }}>
+            <b style={{ color: theme.colors.cream }}>{s.name}</b> · {s.modes.map(m => HISTORY_MODES.find(x => x.id === m)?.label).join(', ')}
+          </div>
+        ))}
         <div style={{ ...note, marginTop: '6px' }}>
-          {pts.length} weather point{pts.length === 1 ? '' : 's'}: one per group, plus each site with its own. Manage groups, and assign sites, on the Places page.
+          Each site is fetched at its own position. Turn Fetch history on or off, and pick its modes, in the site’s form on the Places page.
+          The cruise altitude scored aloft is the Flight Plan’s.
         </div>
       </div>
 

@@ -1,8 +1,11 @@
 // Green / yellow / red for a site, window and date, from stored hours.
 // Nothing computed here is stored, so a changed limit recolours everything.
-import type { HistoryLimits, HistoryMode, HourMap, HourRow, LaunchSite, TimeWindow } from '../../models'
-import { H, type HistoryAltitude } from './wind'
-import { formatClock, hourKey, windowRange } from './time'
+// Balloon also scores the wind at the flight plan's cruise altitude, read from
+// the stored wind column exactly as the plan reads a forecast.
+import type { HistoryHour, HistoryLimits, HistoryMode, HourMap, LaunchSite, PlanAltitudeMode, TimeWindow } from '../../models'
+import { windAt } from '../forecast-logic'
+import { forecastHours } from './wind'
+import { formatClock, hourKey, localToMs, windowRange } from './time'
 
 export type Verdict = 'green' | 'yellow' | 'red' | 'grey'
 
@@ -19,10 +22,9 @@ export interface VerdictResult {
   reason: string | null
   /** Highest value ÷ limit in the window — breaks ties between equal colours. */
   worst: number
-  altitude: HistoryAltitude | null
 }
 
-export const GREY: VerdictResult = { verdict: 'grey', reason: 'no data', worst: Infinity, altitude: null }
+export const GREY: VerdictResult = { verdict: 'grey', reason: 'no data', worst: Infinity }
 
 export function betterOf(a: VerdictResult, b: VerdictResult): VerdictResult {
   if (RANK[a.verdict] !== RANK[b.verdict]) return RANK[a.verdict] > RANK[b.verdict] ? a : b
@@ -33,6 +35,24 @@ export function best(results: VerdictResult[]): VerdictResult {
   return results.reduce(betterOf, GREY)
 }
 
+/** The altitude scored aloft: the flight plan's cruise altitude. */
+export interface Cruise {
+  mode: PlanAltitudeMode
+  /** AGL above each site, or one MSL altitude. */
+  ft: number
+}
+
+export const cruiseMslFt = (c: Cruise, groundFt: number) => (c.mode === 'agl' ? groundFt + c.ft : c.ft)
+
+export const cruiseLabel = (c: Cruise) => `${Math.round(c.ft).toLocaleString('en-US')} ft ${c.mode.toUpperCase()}`
+
+/** What a verdict reads: one stored day at one site. */
+export interface DayRecord {
+  date: string
+  groundFt: number
+  hours: HourMap
+}
+
 export interface Sample {
   sfcKt: number | null
   gustKt: number | null
@@ -40,74 +60,70 @@ export interface Sample {
   precipMm: number | null
   capeJkg: number | null
   wxCode: number | null
-  aloft: Record<HistoryAltitude, number | null>
 }
 
-const rowAt = (hours: HourMap, h: number): HourRow | undefined => hours[hourKey(h)]
+type GroundKey = Exclude<keyof HistoryHour, 'levels' | 'sfcDir'>
 
-/** Values at `t` minutes after local midnight: linear between the two hours
- *  around it (wind aloft by u/v); precipitation, CAPE and weather code take
- *  the worse of the two. null when either hour isn't stored. */
+/** Ground values at `t` minutes after local midnight: linear between the two
+ *  hours around it; precipitation, CAPE and weather code take the worse of
+ *  the two. null when either hour isn't stored. */
 export function sampleAt(hours: HourMap, t: number): Sample | null {
   const h0 = Math.floor(t / 60)
   const f = t / 60 - h0
-  const a = rowAt(hours, h0)
-  const b = f > 0 ? rowAt(hours, h0 + 1) : a
+  const a = hours[hourKey(h0)]
+  const b = f > 0 ? hours[hourKey(h0 + 1)] : a
   if (!a || !b) return null
-  const lerp = (i: number) => (a[i] == null || b[i] == null ? null : a[i]! + (b[i]! - a[i]!) * f)
-  const worse = (i: number) => (a[i] == null || b[i] == null ? null : Math.max(a[i]!, b[i]!))
-  const aloft = (iu: number, iv: number) => {
-    const u = lerp(iu), v = lerp(iv)
-    return u == null || v == null ? null : Math.hypot(u, v)
-  }
+  const lerp = (k: GroundKey) => (a[k] == null || b[k] == null ? null : a[k]! + (b[k]! - a[k]!) * f)
+  const worse = (k: GroundKey) => (a[k] == null || b[k] == null ? null : Math.max(a[k]!, b[k]!))
   return {
-    sfcKt: lerp(H.sfcKt), gustKt: lerp(H.gustKt), tempC: lerp(H.tempC),
-    precipMm: worse(H.precipMm), capeJkg: worse(H.capeJkg), wxCode: worse(H.wxCode),
-    aloft: { 500: aloft(H.u500, H.v500), 1000: aloft(H.u1000, H.v1000) },
+    sfcKt: lerp('sfcKt'), gustKt: lerp('gustKt'), tempC: lerp('tempC'),
+    precipMm: worse('precipMm'), capeJkg: worse('capeJkg'), wxCode: worse('wxCode'),
   }
 }
 
 export const isThunder = (code: number | null) => code != null && code >= 95 && code <= 99
 
-const altLabel = (a: HistoryAltitude) => (a === 1000 ? '1,000 ft wind' : '500 ft wind')
-
 /**
  * Score a flight from launchMin for durationMin. Balloon scores the wind at
- * `altitude` too; ultralight only ground weather.
+ * the cruise altitude too; ultralight only ground weather.
  */
 export function evaluate(
-  hours: HourMap, launchMin: number, durationMin: number, limits: HistoryLimits, mode: HistoryMode, altitude: HistoryAltitude | null,
+  rec: DayRecord, launchMin: number, durationMin: number, limits: HistoryLimits, mode: HistoryMode, cruise: Cruise | null,
 ): VerdictResult {
+  const aloft = mode === 'balloon' && cruise ? { msl: cruiseMslFt(cruise, rec.groundFt), label: `wind at ${cruiseLabel(cruise)}` } : null
+  if (aloft && aloft.msl <= rec.groundFt) return { ...GREY, reason: `${cruiseLabel(cruise!)} is below this site` }
+  const fh = aloft ? forecastHours(rec.hours, rec.date) : []
   let worst = 0
   let caution: { ratio: number; text: string } | null = null
   for (let t = launchMin; t <= launchMin + durationMin + 0.001; t += SAMPLE_STEP_MIN) {
-    const s = sampleAt(hours, t)
+    const s = sampleAt(rec.hours, t)
     const at = formatClock(t)
     const checks: { label: string; value: number | null; limit: number | null; unit: string }[] = [
       { label: 'surface', value: s?.sfcKt ?? null, limit: limits.surfaceMaxKt, unit: 'kt' },
       { label: 'gust', value: s?.gustKt ?? null, limit: limits.gustMaxKt, unit: 'kt' },
       { label: 'CAPE', value: s?.capeJkg ?? null, limit: limits.capeMaxJkg, unit: 'J/kg' },
     ]
-    if (mode === 'balloon' && altitude) {
-      checks.splice(2, 0, { label: altLabel(altitude), value: s?.aloft[altitude] ?? null, limit: limits.aloftMaxKt, unit: 'kt' })
+    if (aloft) {
+      const w = windAt(fh, localToMs(rec.date, t), aloft.msl)
+      checks.splice(2, 0, { label: aloft.label, value: w?.speedKt ?? null, limit: limits.aloftMaxKt, unit: 'kt' })
     }
     if (!s || checks.some(c => c.value == null) || s.precipMm == null || s.wxCode == null) {
-      return { ...GREY, reason: `no data at ${at}`, altitude }
+      return { ...GREY, reason: `no data at ${at}` }
     }
-    if (s.precipMm > 0) return { verdict: 'red', reason: `precipitation ${s.precipMm.toFixed(1)} mm at ${at}`, worst: Infinity, altitude }
-    if (isThunder(s.wxCode)) return { verdict: 'red', reason: `thunderstorm (code ${s.wxCode}) at ${at}`, worst: Infinity, altitude }
+    if (s.precipMm > 0) return { verdict: 'red', reason: `precipitation ${s.precipMm.toFixed(1)} mm at ${at}`, worst: Infinity }
+    if (isThunder(s.wxCode)) return { verdict: 'red', reason: `thunderstorm (code ${s.wxCode}) at ${at}`, worst: Infinity }
     for (const c of checks) {
       if (c.limit == null || c.limit <= 0) continue
       const ratio = c.value! / c.limit
       worst = Math.max(worst, ratio)
       const text = `${c.label} ${Math.round(c.value!)} ${c.unit} at ${at}`
-      if (c.value! > c.limit) return { verdict: 'red', reason: text, worst: Math.max(worst, ratio), altitude }
+      if (c.value! > c.limit) return { verdict: 'red', reason: text, worst }
       if (ratio >= CAUTION_FRACTION && (!caution || ratio > caution.ratio)) caution = { ratio, text: `${text} (limit ${c.limit})` }
     }
   }
   return caution
-    ? { verdict: 'yellow', reason: caution.text, worst, altitude }
-    : { verdict: 'green', reason: null, worst, altitude }
+    ? { verdict: 'yellow', reason: caution.text, worst }
+    : { verdict: 'green', reason: null, worst }
 }
 
 /** Launch time for a site, window and date: window start + launch offset. */
@@ -115,14 +131,11 @@ export function launchMinutes(site: { lat: number; lon: number }, w: TimeWindow,
   return windowRange(w, date, site.lat, site.lon).start + limits.launchOffsetMin
 }
 
-/** A site's verdict. Balloon with altitude 'best' takes whichever altitude did better. */
+/** A site's verdict for a stored day (actual or saved forecast). */
 export function siteVerdict(
-  site: LaunchSite, hours: HourMap | undefined, w: TimeWindow, date: string, limits: HistoryLimits,
-  mode: HistoryMode, durationMin: number, altitude: HistoryAltitude | 'best',
+  site: LaunchSite, rec: DayRecord | undefined, w: TimeWindow, limits: HistoryLimits,
+  mode: HistoryMode, durationMin: number, cruise: Cruise,
 ): VerdictResult {
-  if (!hours) return GREY
-  const launch = launchMinutes(site, w, date, limits)
-  if (mode === 'ultralight') return evaluate(hours, launch, durationMin, limits, mode, null)
-  if (altitude !== 'best') return evaluate(hours, launch, durationMin, limits, mode, altitude)
-  return betterOf(evaluate(hours, launch, durationMin, limits, mode, 500), evaluate(hours, launch, durationMin, limits, mode, 1000))
+  if (!rec) return GREY
+  return evaluate(rec, launchMinutes(site, w, rec.date, limits), durationMin, limits, mode, mode === 'balloon' ? cruise : null)
 }

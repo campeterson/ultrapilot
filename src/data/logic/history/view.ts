@@ -1,32 +1,32 @@
 // Year / Month / Day aggregation: which colour each cell gets. Colours come
 // from actuals only — saved forecasts never change them. Pure.
-import type { HistoryLimits, HistoryMode, LaunchSite, SiteGroup, TimeWindow } from '../../models'
+import type { HistoryLimits, HistoryMode, LaunchSite, TimeWindow } from '../../models'
 import { actualKey, type ActualsIndex } from './backfill'
-import { historySites, limitsFor, sitePointId, weatherPoints, windowsFor } from './sites'
-import { best, siteVerdict, type Verdict, type VerdictResult } from './verdict'
-import type { HistoryAltitude } from './wind'
+import { historySites, limitsFor, windowsFor } from './sites'
+import { best, siteVerdict, type Cruise, type Verdict, type VerdictResult } from './verdict'
 
-/** Year / Month verdicts use a 60 min flight at the better altitude. */
+/** Year / Month verdicts use a 60 min flight at the cruise altitude. */
 export const SUMMARY_DURATION_MIN = 60
 
 export interface HistoryContext {
   mode: HistoryMode
-  groups: SiteGroup[]
   /** Launch sites in History for this mode. */
   sites: LaunchSite[]
   actuals: ActualsIndex
   limits: HistoryLimits
   /** Enabled windows for this mode. */
   windows: TimeWindow[]
+  /** The flight plan's cruise altitude. */
+  cruise: Cruise
 }
 
 export function makeContext(
-  mode: HistoryMode, groups: SiteGroup[], launchSites: LaunchSite[], actuals: ActualsIndex,
-  limits: HistoryLimits[], windows: TimeWindow[],
+  mode: HistoryMode, launchSites: LaunchSite[], actuals: ActualsIndex,
+  limits: HistoryLimits[], windows: TimeWindow[], cruise: Cruise,
 ): HistoryContext {
   return {
-    mode, groups, sites: historySites(launchSites, groups, mode), actuals,
-    limits: limitsFor(limits, mode), windows: windowsFor(windows, mode),
+    mode, sites: historySites(launchSites, mode), actuals,
+    limits: limitsFor(limits, mode), windows: windowsFor(windows, mode), cruise,
   }
 }
 
@@ -37,22 +37,21 @@ export function pickedWindows(ctx: HistoryContext, pick: WindowPick): TimeWindow
   return pick === 'any' ? ctx.windows : ctx.windows.filter(w => w.id === pick)
 }
 
-export function siteResult(
-  ctx: HistoryContext, site: LaunchSite, date: string, w: TimeWindow,
-  durationMin = SUMMARY_DURATION_MIN, altitude: HistoryAltitude | 'best' = 'best',
-): VerdictResult {
-  const rec = ctx.actuals.get(actualKey(sitePointId(site), date))
-  return siteVerdict(site, rec?.hours, w, date, ctx.limits, ctx.mode, durationMin, altitude)
+export function siteResult(ctx: HistoryContext, site: LaunchSite, date: string, w: TimeWindow, durationMin = SUMMARY_DURATION_MIN): VerdictResult {
+  return siteVerdict(site, ctx.actuals.get(actualKey(site.id, date)), w, ctx.limits, ctx.mode, durationMin, ctx.cruise)
 }
 
-export function sitesIn(ctx: HistoryContext, groupId: string | 'all'): LaunchSite[] {
-  return groupId === 'all' ? ctx.sites : ctx.sites.filter(s => s.groupId === groupId)
+/** 'all' or one site id. */
+export type SitePick = string
+
+export function sitesIn(ctx: HistoryContext, pick: SitePick): LaunchSite[] {
+  return pick === 'all' ? ctx.sites : ctx.sites.filter(s => s.id === pick)
 }
 
-/** Best site (and window, for 'any') of a group, or of every group. */
-export function cellResult(ctx: HistoryContext, groupId: string | 'all', date: string, pick: WindowPick): VerdictResult {
-  const ws = pickedWindows(ctx, pick)
-  return best(sitesIn(ctx, groupId).flatMap(s => ws.map(w => siteResult(ctx, s, date, w))))
+/** Best site (and window, for 'any') of the pick. */
+export function cellResult(ctx: HistoryContext, pick: SitePick, date: string, windowPick: WindowPick): VerdictResult {
+  const ws = pickedWindows(ctx, windowPick)
+  return best(sitesIn(ctx, pick).flatMap(s => ws.map(w => siteResult(ctx, s, date, w))))
 }
 
 export interface Counts { green: number; yellow: number; red: number }
@@ -65,10 +64,9 @@ export function countVerdicts(vs: Verdict[]): Counts {
   }
 }
 
-/** Any actual stored for the group's points in a month. */
-export function monthHasData(ctx: HistoryContext, launchSites: LaunchSite[], groupId: string | 'all', dates: string[]): boolean {
-  const pts = weatherPoints(ctx.groups, launchSites).filter(p => groupId === 'all' || p.groupId === groupId)
-  return pts.some(p => dates.some(d => ctx.actuals.has(actualKey(p.id, d))))
+/** Any actual stored for the picked sites in a month. */
+export function monthHasData(ctx: HistoryContext, pick: SitePick, dates: string[]): boolean {
+  return sitesIn(ctx, pick).some(s => dates.some(d => ctx.actuals.has(actualKey(s.id, d))))
 }
 
 /** The remembered window pick if this mode has it, else its first window. */

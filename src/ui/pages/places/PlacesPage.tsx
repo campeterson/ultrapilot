@@ -9,7 +9,6 @@ import { CATEGORY_COLORS } from '../map/place-layers'
 import { AddPlacePanel } from './AddPlacePanel'
 import { PlaceRow } from './PlaceRow'
 import { PlaceForm } from './PlaceForm'
-import { GroupsPanel } from './GroupsPanel'
 
 const ACCEPT = '.kml,.kmz,.geojson,.json,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/geo+json'
 
@@ -67,10 +66,6 @@ export function PlacesPage() {
           style={{ ...chipStyle(showOnFlightMap), width: '100%', marginTop: '10px', flex: 'none' }}>
           {showOnFlightMap ? '✓ Shown on flying map' : 'Show on flying map'}
         </button>
-      </div>
-
-      <div style={sectionStyle}>
-        <GroupsPanel />
       </div>
 
       {places.length === 0 && <div style={{ color: theme.colors.dim, fontSize: theme.size.small }}>No places yet.</div>}

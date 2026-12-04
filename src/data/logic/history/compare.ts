@@ -1,19 +1,24 @@
 // Saved forecast vs actual for one date: landing miss and wind error. Pure.
 import type { HourMap } from '../../models'
+import type { PlanLevel } from '../plan-logic'
 import { haversineNM } from '../gps-logic'
-import { H, fromUV, type HistoryAltitude } from './wind'
-import type { SiteTrack } from './track'
+import { windAt } from '../forecast-logic'
+import { forecastHours } from './wind'
+import { localToMs } from './time'
 
-/** Distance between predicted and actual 60 min end points, nm. */
-export function landingMissNM(actual: SiteTrack | null, forecast: SiteTrack | null): number | null {
-  if (!actual?.at60 || !forecast?.at60) return null
-  return haversineNM(actual.at60.lat, actual.at60.lon, forecast.at60.lat, forecast.at60.lon)
+/** Distance between the predicted and actual drift end points, nm. */
+export function landingMissNM(actual: PlanLevel | undefined, forecast: PlanLevel | undefined): number | null {
+  const a = actual?.track, f = forecast?.track
+  if (!a || !f || a.minutes !== f.minutes) return null
+  const [alon, alat] = a.coords[a.coords.length - 1]
+  const [flon, flat] = f.coords[f.coords.length - 1]
+  return haversineNM(alat, alon, flat, flon)
 }
 
 export interface WindError {
   /** Mean absolute speed error, kt. */
   speedKt: number
-  /** Mean absolute direction error, degrees. null for surface-only gust. */
+  /** Mean absolute direction error, degrees. null for gust. */
   dirDeg: number | null
   hours: number
 }
@@ -23,10 +28,12 @@ const angleDiff = (a: number, b: number) => {
   return d > 180 ? 360 - d : d
 }
 
-function errorOver(keys: string[], speed: (h: HourMap, k: string) => { kt: number; dir: number | null } | null, a: HourMap, f: HourMap): WindError | null {
+type Read = (hours: HourMap, key: string) => { kt: number; dir: number | null } | null
+
+function errorOver(keys: string[], read: Read, a: HourMap, f: HourMap): WindError | null {
   let n = 0, sp = 0, dir = 0, nDir = 0
   for (const k of keys) {
-    const x = speed(a, k), y = speed(f, k)
+    const x = read(a, k), y = read(f, k)
     if (!x || !y) continue
     n++
     sp += Math.abs(y.kt - x.kt)
@@ -44,28 +51,20 @@ export function hourKeysBetween(from: number, to: number): string[] {
   return out
 }
 
-/** Wind error aloft over the given hours. */
-export function aloftError(actual: HourMap, forecast: HourMap, keys: string[], altitude: HistoryAltitude): WindError | null {
-  const iu = altitude === 500 ? H.u500 : H.u1000
-  const iv = altitude === 500 ? H.v500 : H.v1000
-  return errorOver(keys, (h, k) => {
-    const r = h[k]
-    if (!r || r[iu] == null || r[iv] == null) return null
-    const w = fromUV(r[iu]!, r[iv]!)
-    return { kt: w.speedKt, dir: w.dirFrom }
-  }, actual, forecast)
+/** Wind error at an MSL altitude over the given hours. */
+export function aloftError(actual: HourMap, forecast: HourMap, date: string, keys: string[], mslFt: number): WindError | null {
+  const read: Read = (h, k) => {
+    if (!h[k]) return null
+    const w = windAt(forecastHours(h, date), localToMs(date, Number(k) * 60), mslFt)
+    return w ? { kt: w.speedKt, dir: w.dirFrom } : null
+  }
+  return errorOver(keys, read, actual, forecast)
 }
 
 export function surfaceError(actual: HourMap, forecast: HourMap, keys: string[]): WindError | null {
-  return errorOver(keys, (h, k) => {
-    const r = h[k]
-    return r && r[H.sfcKt] != null ? { kt: r[H.sfcKt]!, dir: r[H.sfcDir] } : null
-  }, actual, forecast)
+  return errorOver(keys, (h, k) => (h[k]?.sfcKt != null ? { kt: h[k].sfcKt!, dir: h[k].sfcDir } : null), actual, forecast)
 }
 
 export function gustError(actual: HourMap, forecast: HourMap, keys: string[]): WindError | null {
-  return errorOver(keys, (h, k) => {
-    const r = h[k]
-    return r && r[H.gustKt] != null ? { kt: r[H.gustKt]!, dir: null } : null
-  }, actual, forecast)
+  return errorOver(keys, (h, k) => (h[k]?.gustKt != null ? { kt: h[k].gustKt!, dir: null } : null), actual, forecast)
 }

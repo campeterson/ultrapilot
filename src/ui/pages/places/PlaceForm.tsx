@@ -27,7 +27,7 @@ export function PendingPlaceForm() {
 /** Add or edit a place: name, category, and for points the coordinates. */
 export function PlaceForm({ place, initial, onClose }: Props) {
   const units = useUnits()
-  const { addPoint, update, places, groups } = usePlacesStore()
+  const { addPoint, update, places } = usePlacesStore()
   const isArea = place?.geometry.type === 'MultiPolygon'
   const anchor = place ? placeAnchor(place) : initial ? [initial.lon, initial.lat] : null
   const elev0 = place?.elevFt ?? initial?.elevFt ?? null
@@ -38,8 +38,7 @@ export function PlaceForm({ place, initial, onClose }: Props) {
   const [lon, setLon] = useState(fmt(anchor?.[0]))
   const [elev, setElev] = useState(elev0 == null ? '' : String(Math.round(convertAltitude(elev0, units.altitude))))
   const [error, setError] = useState<string | null>(null)
-  const [groupId, setGroupId] = useState<string>(place?.groupId ?? '')
-  const [ownPoint, setOwnPoint] = useState(!!place?.ownWeatherPoint)
+  const [fetchHistory, setFetchHistory] = useState(!!place?.fetchHistory)
   const [modes, setModes] = useState<HistoryMode[]>(place?.modes ?? ['balloon', 'ultralight'])
   const toggleMode = (m: HistoryMode) => setModes(ms => (ms.includes(m) ? (ms.length > 1 ? ms.filter(x => x !== m) : ms) : [...ms, m]))
 
@@ -50,9 +49,9 @@ export function PlaceForm({ place, initial, onClose }: Props) {
     const e = elev.trim() === '' ? null : parseFloat(elev)
     if (e !== null && !Number.isFinite(e)) { setError('Elevation must be a number'); return }
     const elevFt = e === null ? null : Math.round(altitudeToFeet(e, units.altitude))
-    const grouping = { groupId: groupId || null, ownWeatherPoint: ownPoint, modes }
-    if (place) await update(place.id, { name: name.trim(), category, elevFt, ...(isArea ? {} : { lat: la, lon: lo }), ...(category === 'launch' ? grouping : {}) })
-    else await addPoint(name.trim(), category, la, lo, elevFt, grouping)
+    const history = { fetchHistory, modes }
+    if (place) await update(place.id, { name: name.trim(), category, elevFt, ...(isArea ? {} : { lat: la, lon: lo }), ...(category === 'launch' ? history : {}) })
+    else await addPoint(name.trim(), category, la, lo, elevFt, history)
     onClose()
   }
 
@@ -98,25 +97,19 @@ export function PlaceForm({ place, initial, onClose }: Props) {
           <>
             <label style={{ ...labelStyle, marginTop: '10px' }}>Elevation ({ALTITUDE_LABELS[units.altitude]} MSL) — blank uses forecast terrain</label>
             <input style={inputStyle} value={elev} onChange={e => setElev(e.target.value)} inputMode="numeric" placeholder="auto" />
-            <label style={{ ...labelStyle, marginTop: '10px' }}>Group (Wind History)</label>
-            <select style={inputStyle} value={groupId} onChange={e => setGroupId(e.target.value)}>
-              <option value="">None — not in Wind History</option>
-              {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
-            </select>
-            {groups.length === 0 && <div style={{ fontSize: theme.size.tiny, color: theme.colors.dim, marginTop: '4px' }}>Create groups on the Places page.</div>}
-            {groupId && (
-              <>
-                <button onClick={() => setOwnPoint(v => !v)} style={{ ...chipStyle(ownPoint), width: '100%', marginTop: '8px', flex: 'none' }}>
-                  {ownPoint ? '✓ Own weather point (this site)' : 'Use the group’s weather point'}
-                </button>
-                <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
-                  {HISTORY_MODES.map(m => <button key={m.id} onClick={() => toggleMode(m.id)} style={chipStyle(modes.includes(m.id))}>{m.label}</button>)}
-                </div>
-                <div style={{ fontSize: theme.size.tiny, color: theme.colors.dim, marginTop: '4px', lineHeight: 1.4 }}>
-                  Own point: for a site on a different valley floor or bench. Modes: where History scores this site.
-                </div>
-              </>
+            <button onClick={() => setFetchHistory(v => !v)} style={{ ...chipStyle(fetchHistory), width: '100%', marginTop: '10px', flex: 'none' }}>
+              {fetchHistory ? '✓ Fetch history (Wind History)' : 'Fetch history (Wind History)'}
+            </button>
+            {fetchHistory && (
+              <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+                {HISTORY_MODES.map(m => <button key={m.id} onClick={() => toggleMode(m.id)} style={chipStyle(modes.includes(m.id))}>{m.label}</button>)}
+              </div>
             )}
+            <div style={{ fontSize: theme.size.tiny, color: theme.colors.dim, marginTop: '4px', lineHeight: 1.4 }}>
+              {fetchHistory
+                ? 'Wind History fetches past weather at this site when you tap Backfill. Modes: where it scores this site.'
+                : 'On: this site’s past mornings show in Wind History, with its own winds and drift tracks.'}
+            </div>
           </>
         )}
         {error && <div style={{ color: theme.colors.red, fontSize: theme.size.small, marginTop: '8px' }}>{error}</div>}

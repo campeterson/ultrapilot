@@ -1,12 +1,12 @@
 import { openDB, type IDBPDatabase } from 'idb'
 import type {
   Session, TrackPoint, StampEvent, Checklist, Waypoint, Route, Tileset, LaunchSite, Zone, Place,
-  SiteGroup, HistoryLimits, TimeWindow, ActualRecord, ForecastRecord, MonthRecord,
+  HistoryLimits, TimeWindow, ActualRecord, ForecastRecord, MonthRecord,
 } from './models'
 import { placeFromLaunchSite, placeFromZone } from './logic/place-logic'
 
 const DB_NAME = 'ultrapilot'
-const DB_VERSION = 8
+const DB_VERSION = 9
 
 type UltraPilotDB = {
   sessions: {
@@ -52,11 +52,7 @@ type UltraPilotDB = {
     key: string
     value: Place
   }
-  // ── Wind History (v8) ──
-  groups: {
-    key: string
-    value: SiteGroup
-  }
+  // ── Wind History (v8; v9 keys records by site, drops groups) ──
   limits: {
     key: string
     value: HistoryLimits
@@ -73,7 +69,7 @@ type UltraPilotDB = {
   forecasts: {
     key: number
     value: ForecastRecord
-    indexes: { point_date: [string, string]; date: string }
+    indexes: { site_date: [string, string]; date: string }
   }
   months: {
     key: [string, string]
@@ -86,7 +82,7 @@ let _db: IDBPDatabase<UltraPilotDB> | null = null
 async function getDB(): Promise<IDBPDatabase<UltraPilotDB>> {
   if (_db) return _db
   _db = await openDB<UltraPilotDB>(DB_NAME, DB_VERSION, {
-    async upgrade(db, _oldVersion, _newVersion, tx) {
+    async upgrade(db, oldVersion, _newVersion, tx) {
       if (!db.objectStoreNames.contains('sessions')) {
         db.createObjectStore('sessions', { keyPath: 'id' })
       }
@@ -125,19 +121,34 @@ async function getDB(): Promise<IDBPDatabase<UltraPilotDB>> {
           db.deleteObjectStore('zones')
         }
       }
-      // v8: Wind History. Launch sites stay in places (groupId on the place).
-      if (!db.objectStoreNames.contains('groups')) db.createObjectStore('groups', { keyPath: 'id' })
+      // v9: Wind History per site. v8 grouped sites around shared weather
+      // points and stored two heights only — its records are dropped (refetch
+      // with Backfill), and a site that was in a group gets Fetch history on.
+      if (oldVersion === 8) {
+        const db8 = db as unknown as IDBPDatabase
+        const tx8 = tx as unknown as { objectStore: (n: string) => { getAll: () => Promise<Record<string, unknown>[]>; put: (v: unknown) => Promise<unknown> } }
+        const places = tx8.objectStore('places')
+        for (const p of await places.getAll()) {
+          if (!('groupId' in p) && !('ownWeatherPoint' in p)) continue
+          const { groupId, ownWeatherPoint: _own, ...rest } = p
+          void _own
+          await places.put({ ...rest, ...(groupId ? { fetchHistory: true } : {}) })
+        }
+        for (const n of ['groups', 'actuals', 'forecasts', 'months']) {
+          if (db8.objectStoreNames.contains(n)) db8.deleteObjectStore(n)
+        }
+      }
       if (!db.objectStoreNames.contains('limits')) db.createObjectStore('limits', { keyPath: 'id' })
       if (!db.objectStoreNames.contains('windows')) db.createObjectStore('windows', { keyPath: 'id' })
       if (!db.objectStoreNames.contains('actuals')) {
-        db.createObjectStore('actuals', { keyPath: ['pointId', 'date'] }).createIndex('date', 'date')
+        db.createObjectStore('actuals', { keyPath: ['siteId', 'date'] }).createIndex('date', 'date')
       }
       if (!db.objectStoreNames.contains('forecasts')) {
         const f = db.createObjectStore('forecasts', { keyPath: 'id', autoIncrement: true })
-        f.createIndex('point_date', ['pointId', 'date'])
+        f.createIndex('site_date', ['siteId', 'date'])
         f.createIndex('date', 'date')
       }
-      if (!db.objectStoreNames.contains('months')) db.createObjectStore('months', { keyPath: ['pointId', 'month'] })
+      if (!db.objectStoreNames.contains('months')) db.createObjectStore('months', { keyPath: ['siteId', 'month'] })
     },
   })
   return _db
@@ -370,28 +381,6 @@ export async function importBundle(
 
 // ─── Wind History ────────────────────────────────────────────────────────────
 
-export async function listGroups(): Promise<SiteGroup[]> {
-  const db = await getDB()
-  const all = await db.getAll('groups')
-  return all.sort((a, b) => a.name.localeCompare(b.name))
-}
-
-export async function putGroup(g: SiteGroup): Promise<void> {
-  const db = await getDB()
-  await db.put('groups', g)
-}
-
-/** Delete a group; its launch sites stay, ungrouped. */
-export async function deleteGroup(id: string): Promise<void> {
-  const db = await getDB()
-  const tx = db.transaction(['groups', 'places'], 'readwrite')
-  await tx.objectStore('groups').delete(id)
-  for (const p of await tx.objectStore('places').getAll()) {
-    if (p.groupId === id) await tx.objectStore('places').put({ ...p, groupId: null })
-  }
-  await tx.done
-}
-
 export interface HistoryRecords {
   limits: HistoryLimits[]
   windows: TimeWindow[]
@@ -459,34 +448,33 @@ export async function deleteForecast(id: number): Promise<void> {
   await db.delete('forecasts', id)
 }
 
-/** Everything History exports: its stores, plus the launch-site places. */
+/** Everything History exports: its stores, plus the Fetch-history sites. */
 export interface HistoryDump extends HistoryRecords {
-  groups: SiteGroup[]
   sites: Place[]
 }
 
-/** Replace every History store with `data`, and write its launch-site places
- *  (a place already here is updated, keeping anything the file doesn't set).
- *  With an empty dump this is "delete all history data": sites are ungrouped. */
-export async function replaceHistoryData(data: HistoryDump): Promise<void> {
+/** Replace every History store with `data`. With `sites`, also write the
+ *  dump's launch-site places (a place already here gets the file's history
+ *  settings, keeping the rest) and turn Fetch history off on any other. */
+export async function replaceHistoryData(data: HistoryDump, sites: boolean): Promise<void> {
   const db = await getDB()
-  const stores = ['groups', 'limits', 'windows', 'actuals', 'forecasts', 'months'] as const
+  const stores = ['limits', 'windows', 'actuals', 'forecasts', 'months'] as const
   const tx = db.transaction([...stores, 'places'], 'readwrite')
   for (const n of stores) await tx.objectStore(n).clear()
-  for (const g of data.groups) tx.objectStore('groups').put(g)
   for (const l of data.limits) tx.objectStore('limits').put(l)
   for (const w of data.windows) tx.objectStore('windows').put(w)
   for (const a of data.actuals) tx.objectStore('actuals').put(a)
   for (const f of data.forecasts) tx.objectStore('forecasts').put(f)
   for (const m of data.months) tx.objectStore('months').put(m)
+  if (!sites) { await tx.done; return }
   const places = tx.objectStore('places')
-  const groupIds = new Set(data.groups.map(g => g.id))
+  const inFile = new Set(data.sites.map(s => s.id))
   for (const p of await places.getAll()) {
-    if (p.groupId && !groupIds.has(p.groupId)) await places.put({ ...p, groupId: null })
+    if (p.fetchHistory && !inFile.has(p.id)) await places.put({ ...p, fetchHistory: false })
   }
   for (const s of data.sites) {
     const have = await places.get(s.id)
-    await places.put(have ? { ...have, groupId: s.groupId ?? null, ownWeatherPoint: s.ownWeatherPoint, modes: s.modes } : s)
+    await places.put(have ? { ...have, fetchHistory: true, modes: s.modes } : { ...s, fetchHistory: true })
   }
   await tx.done
 }

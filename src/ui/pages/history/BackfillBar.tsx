@@ -2,20 +2,21 @@ import { theme } from '../../theme'
 import { useHistoryStore } from '../../../state/history-store'
 import { usePlacesStore } from '../../../state/places-store'
 import { monthNeeds } from '../../../data/logic/history/backfill'
-import { weatherPoints } from '../../../data/logic/history/sites'
+import { historySites } from '../../../data/logic/history/sites'
+import { SITES_PER_REQUEST } from '../../../data/logic/history/open-meteo'
 import { formatMonth, todayLocal } from '../../../data/logic/history/time'
 import { buttonStyle, sectionStyle } from '../plan/plan-styles'
 import { note } from './history-ui'
 
 /** The month's fetch prompts. Every fetch starts here, from a tap. */
 export function BackfillBar({ month }: { month: string }) {
-  const { actuals, windows, limits, groupId, job, backfill, cancelBackfill, months } = useHistoryStore()
-  const { groups, launchSites } = usePlacesStore()
+  const { actuals, windows, limits, siteId, job, backfill, cancelBackfill, months } = useHistoryStore()
+  const launchSites = usePlacesStore(s => s.launchSites)
   const today = todayLocal()
-  const pts = weatherPoints(groups, launchSites).filter(p => groupId === 'all' || p.groupId === groupId)
+  const pts = historySites(launchSites).filter(s => siteId === 'all' || s.id === siteId)
   const needs = monthNeeds(pts, month, actuals, windows, limits, today)
   const name = formatMonth(month)
-  const incomplete = months.some(m => m.month === month && m.status === 'partial' && pts.some(p => p.id === m.pointId))
+  const incomplete = months.some(m => m.month === month && m.status === 'partial' && pts.some(p => p.id === m.siteId))
 
   if (job) {
     return (
@@ -49,7 +50,7 @@ export function BackfillBar({ month }: { month: string }) {
       ))}
       <div style={{ ...note, marginTop: '6px' }}>
         {needs.missing.length > 0
-          ? `One request per weather point (${needs.missing.map(p => p.name).join(', ')}) to the Open-Meteo Historical Forecast API, HRRR first.`
+          ? `${needs.missing.length} site${needs.missing.length === 1 ? '' : 's'} (${needs.missing.map(p => p.name).join(', ')}), up to ${SITES_PER_REQUEST} per request to the Open-Meteo Historical Forecast API, HRRR first.`
           : needs.provisional.length > 0
             ? 'Days fetched within 3 days of their date are provisional and can be refreshed; final days are never overwritten.'
             : 'Final days are never overwritten.'}

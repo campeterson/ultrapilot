@@ -32,7 +32,7 @@ export function launchSitesFrom(places: Place[]): LaunchSite[] {
   return places.filter(p => p.category === 'launch').map(p => {
     const [lon, lat] = placeAnchor(p)
     return { id: p.id, name: p.name, lat, lon, elevFt: p.elevFt, createdAt: p.createdAt,
-      groupId: p.groupId ?? null, ownWeatherPoint: !!p.ownWeatherPoint, modes: p.modes ?? ['balloon', 'ultralight'] }
+      fetchHistory: !!p.fetchHistory, modes: p.modes ?? ['balloon', 'ultralight'] }
   }).sort((a, b) => a.name.localeCompare(b.name))
 }
 

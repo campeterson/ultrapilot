@@ -6,6 +6,8 @@ import { distanceText, formatSpeed, SPEED_LABELS } from '../../../data/logic/uni
 import { formatSavedAt } from '../../../data/logic/history/time'
 import type { DayModel } from '../../../data/logic/history/day'
 import type { WindError } from '../../../data/logic/history/compare'
+import { cruiseLabel } from '../../../data/logic/history/verdict'
+import { useHistoryContext } from '../../hooks/useHistoryContext'
 import { buttonStyle, sectionStyle, sectionTitle } from '../plan/plan-styles'
 import { VerdictDot, note } from './history-ui'
 
@@ -13,6 +15,8 @@ import { VerdictDot, note } from './history-ui'
 export function ComparePanel({ day }: { day: DayModel }) {
   const units = useUnits()
   const { mode, removeForecast } = useHistoryStore()
+  const ctx = useHistoryContext()
+  const alt = cruiseLabel(ctx.cruise)
   const err = (e: WindError | null) =>
     (e ? `${formatSpeed(e.speedKt, units.speed)} ${SPEED_LABELS[units.speed]}${e.dirDeg != null ? ` · ${Math.round(e.dirDeg)}°` : ''}` : '—')
   const miss = (nm: number | null) => (nm == null ? '—' : distanceText(nm, units.distance))
@@ -33,19 +37,19 @@ export function ComparePanel({ day }: { day: DayModel }) {
               <VerdictDot v={s.forecast.verdict} size={10} title="Forecast" /><span style={{ color: theme.colors.dim }}>→</span>
               <VerdictDot v={s.actual.verdict} size={10} title="Actual" />
               <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.site.name}</span>
-              {mode === 'balloon' && <span style={{ fontFamily: theme.font.mono, color: theme.colors.cream }}>miss {miss(s.missNM[500])} / {miss(s.missNM[1000])}</span>}
+              {mode === 'balloon' && <span style={{ fontFamily: theme.font.mono, color: theme.colors.cream }}>miss {miss(s.missNM)}</span>}
             </div>
           ))}
           <div style={{ fontSize: theme.size.small, color: theme.colors.light, marginTop: '6px', fontFamily: theme.font.mono }}>
             {mode === 'balloon'
-              ? <>500 ft err {err(row.aloft[500])} · 1,000 ft err {err(row.aloft[1000])}</>
+              ? <>{alt} err {err(row.aloft)} · surface err {err(row.surface)}</>
               : <>surface err {err(row.surface)} · gust err {err(row.gust)}</>}
           </div>
         </div>
       ))}
       <div style={note}>
-        Verdict: forecast → actual. {mode === 'balloon' ? 'Miss: distance between predicted and actual 60 min end points at 500 / 1,000 ft. ' : ''}
-        Error: mean absolute speed (and direction) difference over the flight hours, averaged across weather points.
+        Verdict: forecast → actual. {mode === 'balloon' ? `Miss: distance between the forecast and actual drift end points at ${alt}, ${ctx.plan.driftMinutes} min. ` : ''}
+        Error: mean absolute speed (and direction) difference over the flight hours, averaged across sites.
       </div>
     </div>
   )

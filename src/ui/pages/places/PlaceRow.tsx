@@ -7,8 +7,8 @@ import { CATEGORY_COLORS } from '../map/place-layers'
 
 /** One place: shape + name (tap to edit), type picker, delete. */
 export function PlaceRow({ place, onEdit }: { place: Place; onEdit: () => void }) {
-  const { update, remove, groups } = usePlacesStore()
-  const group = place.category === 'launch' && place.groupId ? groups.find(g => g.id === place.groupId) : undefined
+  const { update, remove } = usePlacesStore()
+  const history = place.category === 'launch' && !!place.fetchHistory
   const color = CATEGORY_COLORS[place.category]
   const area = place.geometry.type === 'MultiPolygon'
   return (
@@ -18,7 +18,7 @@ export function PlaceRow({ place, onEdit }: { place: Place; onEdit: () => void }
       <button onClick={onEdit}
         style={{ flex: 1, minWidth: 0, minHeight: theme.tapTarget, background: 'none', border: 'none', textAlign: 'left', cursor: 'pointer', padding: 0, fontFamily: theme.font.primary }}>
         <div style={{ color: theme.colors.cream, fontSize: theme.size.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{place.name}</div>
-        <div style={{ color: theme.colors.dim, fontSize: theme.size.tiny, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{area ? 'Area' : 'Point'} · {group ? <span style={{ color: group.color }}>{group.name}{place.ownWeatherPoint ? ' · own wx point' : ''}</span> : place.source}</div>
+        <div style={{ color: theme.colors.dim, fontSize: theme.size.tiny, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{area ? 'Area' : 'Point'} · {place.source}{history && <span style={{ color: theme.colors.cream }}> · History</span>}</div>
       </button>
       <select value={place.category} onChange={e => update(place.id, { category: e.target.value as PlaceCategory })}
         aria-label="Type"

@@ -1,25 +1,16 @@
-// Turn an Open-Meteo hourly response into stored HourRows: surface values as
-// returned, and wind at exactly 500 and 1,000 ft above the weather point's
-// model ground. The height axis and interpolation are the flight plan's
-// (forecast-logic.parseSiteForecast / windAt), so a stored hour and a plan
-// hour agree. Raw levels are dropped. Pure.
-import type { ForecastHour, HourMap, HourRow, LaunchSite } from '../../models'
+// Turn an Open-Meteo hourly response into stored hours, and stored hours back
+// into flight-plan soundings. A stored hour keeps the whole wind column on the
+// flight plan's MSL axis (forecast-logic.parseSiteForecast, parsed with the
+// launch site itself), so a past morning drifts exactly like a planned one.
+// Pure.
+import type { ForecastHour, HistoryHour, HourMap, LaunchSite, SiteForecast } from '../../models'
 import {
-  HEIGHT_LEVELS_M, PRESSURE_LEVELS_HPA, parseSiteForecast, windAt, type OpenMeteoResult,
+  HEIGHT_LEVELS_M, PRESSURE_LEVELS_HPA, parseSiteForecast, type OpenMeteoResult,
 } from '../forecast-logic'
 import { metersToFeet } from '../gps-logic'
-import { hourKey, localDate, localMinutes } from './time'
+import { hourKey, localDate, localMinutes, localToMs } from './time'
 
-/** Index of each value in an HourRow. */
-export const H = {
-  sfcKt: 0, sfcDir: 1, gustKt: 2, u500: 3, v500: 4, u1000: 5, v1000: 6,
-  tempC: 7, precipMm: 8, capeJkg: 9, wxCode: 10,
-} as const
-
-export type HistoryAltitude = 500 | 1000
-export const HISTORY_ALTITUDES: HistoryAltitude[] = [500, 1000]
-
-/** Everything History asks for. The plan's wind levels (10/80/120/180 m and
+/** Everything History asks for: the plan's wind levels (10/80/120/180 m and
  *  pressure levels with geopotential height) plus ground weather.
  *  Checked 2026-12-04: HRRR in the archive returns 80 m and every pressure
  *  level but not 120 / 180 m; its pressure levels are missing before ~2021. */
@@ -29,57 +20,38 @@ export const HOURLY_VARS: string[] = [
   'wind_gusts_10m', 'temperature_2m', 'precipitation', 'cape', 'weather_code',
 ]
 
-/** Wind (speed kt, direction FROM °) → knots the air moves toward east / north. */
-export function toUV(speedKt: number, dirFromDeg: number): { u: number; v: number } {
-  const r = (dirFromDeg * Math.PI) / 180
-  return { u: -speedKt * Math.sin(r), v: -speedKt * Math.cos(r) }
-}
-
-/** Components → speed and direction FROM. */
-export function fromUV(u: number, v: number): { speedKt: number; dirFrom: number } {
-  return { speedKt: Math.hypot(u, v), dirFrom: ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360 }
-}
+/** A wind column this shallow has no pressure levels — nothing to drift on
+ *  above a few hundred feet. */
+export const MIN_COLUMN_FT = 3000
 
 const r0 = (x: number | null) => (x == null ? null : Math.round(x))
 const r1 = (x: number | null) => (x == null ? null : Math.round(x * 10) / 10)
 
-/** One parsed hour + the extra ground values → an HourRow. */
-function rowFrom(hour: ForecastHour, groundFt: number, extra: (key: string) => number | null): HourRow {
-  const at = (aglFt: number) => {
-    const w = hour.levels.length ? windAt([hour], hour.ts, groundFt + aglFt) : null
-    return w ? toUV(w.speedKt, w.dirFrom) : null
+function hourFrom(h: ForecastHour, extra: (key: string) => number | null): HistoryHour {
+  return {
+    sfcKt: r1(h.surfaceSpeedKt), sfcDir: r0(h.surfaceDirFrom), gustKt: r1(h.gustKt),
+    tempC: r1(extra('temperature_2m')), precipMm: r1(extra('precipitation')),
+    capeJkg: r0(extra('cape')), wxCode: r0(extra('weather_code')),
+    levels: h.levels.map(l => [Math.round(l.mslFt), Math.round(l.speedKt * 10) / 10, Math.round(l.dirFrom)]),
   }
-  const w500 = at(500)
-  const w1000 = at(1000)
-  return [
-    r1(hour.surfaceSpeedKt), r0(hour.surfaceDirFrom), r1(hour.gustKt),
-    w500 ? Math.round(w500.u) : null, w500 ? Math.round(w500.v) : null,
-    w1000 ? Math.round(w1000.u) : null, w1000 ? Math.round(w1000.v) : null,
-    r1(extra('temperature_2m')), r1(extra('precipitation')), r0(extra('cape')), r0(extra('weather_code')),
-  ]
 }
 
-/** Every value a verdict and a track need (temperature is shown, not scored). */
-export function rowComplete(row: HourRow): boolean {
-  return [H.sfcKt, H.sfcDir, H.gustKt, H.u500, H.v500, H.u1000, H.v1000, H.precipMm, H.capeJkg, H.wxCode]
-    .every(i => row[i] != null)
-}
-
-/** What's missing in a row, for record notes. */
-export function rowGaps(row: HourRow): string[] {
+/** What's missing from an hour, for record notes. Empty = complete. */
+export function hourGaps(h: HistoryHour, groundFt: number): string[] {
   const out: string[] = []
-  if (row[H.sfcKt] == null || row[H.sfcDir] == null) out.push('surface wind')
-  if (row[H.gustKt] == null) out.push('gust')
-  if (row[H.u500] == null) out.push('500 ft wind')
-  if (row[H.u1000] == null) out.push('1,000 ft wind')
-  if (row[H.precipMm] == null) out.push('precipitation')
-  if (row[H.capeJkg] == null) out.push('CAPE')
-  if (row[H.wxCode] == null) out.push('weather code')
+  if (h.sfcKt == null || h.sfcDir == null) out.push('surface wind')
+  if (h.gustKt == null) out.push('gust')
+  const top = h.levels.length ? h.levels[h.levels.length - 1][0] : -Infinity
+  if (top - groundFt < MIN_COLUMN_FT) out.push('winds aloft')
+  if (h.precipMm == null) out.push('precipitation')
+  if (h.capeJkg == null) out.push('CAPE')
+  if (h.wxCode == null) out.push('weather code')
   return out
 }
 
 export interface ReducedDay {
   date: string
+  groundFt: number
   elevationM: number | null
   hours: HourMap
   /** Every kept hour has every scored value. */
@@ -88,17 +60,15 @@ export interface ReducedDay {
 }
 
 /**
- * Reduce one response (requested with timeformat=unixtime) to stored days,
- * keeping only `keepHours(date)` local hours of each date.
+ * Reduce one response (requested with timeformat=unixtime) for one site to
+ * stored days, keeping only `keepHours(date)` local hours of each date.
  */
-export function reduceResult(result: OpenMeteoResult, keepHours: (date: string) => number[]): Map<string, ReducedDay> {
+export function reduceResult(result: OpenMeteoResult, site: LaunchSite, keepHours: (date: string) => number[]): Map<string, ReducedDay> {
   const out = new Map<string, ReducedDay>()
   const hourly = result.hourly
   if (!hourly || !Array.isArray(hourly.time)) return out
-  // Model ground is the AGL reference: a stub site with no elevation of its own
-  const stub: LaunchSite = { id: 'point', name: '', lat: 0, lon: 0, elevFt: null, createdAt: '', groupId: null, ownWeatherPoint: false, modes: [] }
-  const parsed = parseSiteForecast(result, stub, '', 0)
-  const groundFt = parsed.modelElevFt
+  const parsed = parseSiteForecast(result, site, '', 0)
+  const groundFt = Math.round(site.elevFt ?? parsed.modelElevFt)
   const elevationM = typeof result.elevation === 'number' ? result.elevation : null
 
   const byDate = new Map<string, Map<number, number>>()   // date → local hour → index
@@ -113,21 +83,55 @@ export function reduceResult(result: OpenMeteoResult, keepHours: (date: string) 
   for (const [date, idx] of byDate) {
     const hours: HourMap = {}
     const gaps = new Set<string>()
-    let complete = true
     for (const hr of keepHours(date)) {
       const i = idx.get(hr)
-      if (i == null) { complete = false; gaps.add('hours'); continue }
+      if (i == null) { gaps.add('hours'); continue }
       const extra = (key: string) => {
         const v = hourly[key]?.[i]
         return v == null || Number.isNaN(v) ? null : v
       }
-      const row = rowFrom(parsed.hours[i], groundFt, extra)
-      hours[hourKey(hr)] = row
-      if (!rowComplete(row)) { complete = false; rowGaps(row).forEach(g => gaps.add(g)) }
+      const h = hourFrom(parsed.hours[i], extra)
+      hours[hourKey(hr)] = h
+      hourGaps(h, groundFt).forEach(g => gaps.add(g))
     }
-    out.set(date, { date, elevationM, hours, complete, gaps: [...gaps] })
+    out.set(date, { date, groundFt, elevationM, hours, complete: gaps.size === 0, gaps: [...gaps] })
   }
   return out
+}
+
+// ─── Back to flight-plan soundings ───────────────────────────────────────────
+
+const cache = new WeakMap<HourMap, ForecastHour[]>()
+
+/** Stored hours as plan soundings, oldest first. Cached per (immutable) map. */
+export function forecastHours(hours: HourMap, date: string): ForecastHour[] {
+  const hit = cache.get(hours)
+  if (hit) return hit
+  const out = Object.keys(hours).sort().map(k => {
+    const h = hours[k]
+    return {
+      ts: localToMs(date, Number(k) * 60),
+      levels: h.levels.map(([mslFt, speedKt, dirFrom]) => ({ mslFt, speedKt, dirFrom })),
+      surfaceSpeedKt: h.sfcKt, surfaceDirFrom: h.sfcDir, gustKt: h.gustKt, precipProb: null,
+    }
+  })
+  cache.set(hours, out)
+  return out
+}
+
+/** A stored day as the flight plan's SiteForecast, plus the site as it was
+ *  when fetched (its ground is the one the levels were placed on). */
+export function asSiteForecast(
+  rec: { model: string; groundFt: number; elevationM: number | null; hours: HourMap; date: string },
+  site: LaunchSite,
+): { forecast: SiteForecast; site: LaunchSite } {
+  return {
+    forecast: {
+      siteId: site.id, model: rec.model, modelElevFt: rec.elevationM != null ? metersToFeet(rec.elevationM) : rec.groundFt,
+      hours: forecastHours(rec.hours, rec.date), fetchedAt: 0,
+    },
+    site: { ...site, elevFt: rec.groundFt },
+  }
 }
 
 export { metersToFeet }
